@@ -13,7 +13,7 @@
 - **源点（text）**：只保存一条基础事实，是 tools 可读的事实源。
 - **代理点（agent）**：只填**模型**与**提示词**；每个 agent 只用该 prompt 运行一轮，不把事实拼进 prompt。
 - **潜线（latent edges）**：方向固定为 `text → agent`。初始画布不显示任何连线；只有 hover 某个框时才高亮关联框并显示相关连线与强度 `dBm`。
-- **dBm 强度**：`0 dBm` 最严格，`-10 / -20 / -30 / -40 dBm` 逐级放宽。
+- **dBm 强度**：不在 UI 或 agent input 里选择；**由 tools 调用自己指定**（例如函数内设置 `TOOL_DBM = -10` 并随 `recall_facts` 参数发出，缺省 -10）。`0 dBm` 最严格，`-10 / -20 / -30 / -40 dBm` 逐级放宽。
 
 | dBm | 召回条数 | 链路跳数 | 入/出度上限 |
 | --- | --- | --- | --- |
@@ -26,7 +26,8 @@
 - **自动隔离**：
   - agent 入度超限 → 溢出边移到自动插入的隔离中继 agent + 中继事实源，再由一条新边交给原 agent。
   - text 出度超限 → 自动复制一个事实源镜像文本框承接溢出边。
-- **静态页回退**：没有 Node 后端（如 GitHub Pages）时，运行按钮自动回退到浏览器本地单轮 runner，`recall_facts` 与度数隔离规则与后端一致。
+- **统一 DB**：画布与所有 tools 调用共用同一个 SQLite 数据库（`server/sourceFieldDb.ts`，默认 `data/sourcefield.db`，可用 `SOURCEFIELD_DB_PATH` 覆盖；测试用 `:memory:`）。画布编辑经 `POST /api/sync` 写入，`/mcp` 与 `/fn` 的 tools 直接读写这份 DB，不再由调用方传整张图。
+- **静态页回退**：没有 Node 后端（如 GitHub Pages）时，运行按钮自动回退到浏览器本地单轮 runner（浏览器内本地工具同样以 `TOOL_DBM = -10` 指定强度），`recall_facts` 与度数隔离规则与后端一致。
 
 ## 接口
 
@@ -46,17 +47,18 @@
 }
 ```
 
-`recall_facts` 参数：`agentId`、可选 `query`（缺省用 agent 的 prompt）、`dbm`（0 / -10 / -20 …）。  
-`upsert_fact` 参数：`text`、可选 `sourceAgentId`、`dbm`。
+`recall_facts` 参数：`agentId`、可选 `query`（缺省用 agent 的 prompt）、`dbm`（调用方 tool 自己指定的强度：0 / -10 / -20 …，缺省 -10）。  
+`upsert_fact` 参数：`text`、可选 `sourceAgentId`、`dbm`。  
+以上工具都读写画布统一 SQLite DB；画布的 `POST /api/sync` 写入后，MCP 立刻可召回。
 
 ### pi-runner 兼容函数调用
 
-`POST /fn/sourcefield/agent`，函数模块 `functions/sourcefield/agent.cjs` 导出 `module.exports = { main, testCases }`；`main(input, ctx)` 只以 prompt 跑一轮，通过 `ctx.mcpCall('recall_facts', …)` 召回事实。`POST /fn/sourcefield/agent/test` 会逐条运行 `testCases`。
+`POST /fn/sourcefield/agent`，函数模块 `functions/sourcefield/agent.cjs` 导出 `module.exports = { main, testCases }`；`main(input, ctx)` 只以 prompt 跑一轮，通过 `ctx.mcpCall('recall_facts', …)` 召回事实，`input` 不再含 `dbm`，函数内 `TOOL_DBM = -10` 由 tool 调用自行指定强度。服务端直接从统一 DB 读图并把结果写回 DB。`POST /fn/sourcefield/agent/test` 会逐条在独立内存 DB 上运行 `testCases`。
 
 ```bash
 curl -s http://127.0.0.1:3000/fn/sourcefield/agent \
   -H 'Content-Type: application/json' \
-  -d '{"input":{"agentId":"agent-seed","model":"pi-runner/local","prompt":"SourceField 的强度规则是什么？","dbm":-10}}'
+  -d '{"input":{"agentId":"agent-seed","model":"pi-runner/local","prompt":"SourceField 的强度规则是什么？"}}'
 ```
 
 ### 其他 HTTP 端点
@@ -64,8 +66,8 @@ curl -s http://127.0.0.1:3000/fn/sourcefield/agent \
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/health` | 存活与图统计 |
-| `GET` | `/api/state` | 当前服务端图与最近一轮记录 |
-| `POST` | `/api/sync` | 画布把当前 `FieldGraph` 同步给服务端（MCP 共用） |
+| `GET` | `/api/state` | 从统一 SQLite DB 读取当前图与最近一轮记录 |
+| `POST` | `/api/sync` | 画布把当前 `FieldGraph` 写入统一 SQLite DB（MCP/tools 共用） |
 | `GET` | `/api/mcp/tools` | MCP 工具 Schema 列表 |
 | `GET` | `/api/functions` | 已挂载的 pi-runner 兼容函数 |
 | `POST` | `/mcp` | MCP JSON-RPC 2.0 |
@@ -78,7 +80,7 @@ curl -s http://127.0.0.1:3000/fn/sourcefield/agent \
 npm install
 npm run dev        # http://127.0.0.1:3000，Vite 同进程挂载 /mcp 与 /fn
 npm run lint       # tsc --noEmit
-npm test           # 10 项单测 + MCP/pi-runner API 测试（node:test + tsx）
+npm test           # 单测 + MCP/pi-runner/统一 DB API 测试（node:test + tsx）
 npm run build      # vite build
 npm start          # 构建后用 Express 提供 dist + API
 npm run verify     # lint + test + build 一把梭
@@ -90,7 +92,8 @@ npm run verify     # lint + test + build 一把梭
 src/engine/sourceField.ts   唯一 FieldGraph 数据结构、dBm 映射、召回排序、自动隔离插点
 src/engine/localRunner.ts   静态页浏览器本地单轮 runner（与后端函数同语义）
 src/App.tsx                 极简画布 UI：text / agent 两类框、hover 显线、运行结果与 MCP 弹层
-server/sourceFieldServer.ts Express middleware：MCP + /fn + 状态同步
+server/sourceFieldDb.ts     SQLite 统一 DB（meta/nodes/edges 表，画布与 tools 共用）
+server/sourceFieldServer.ts Express middleware：MCP + /fn + 统一 DB 状态同步
 functions/sourcefield/agent.cjs  pi-runner 契约函数（module.exports = { main, testCases }）
 tests/                      node:test 单测与 API 集成测试
 .github/workflows/          CI 与 GitHub Pages 部署

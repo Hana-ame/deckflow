@@ -68,5 +68,5 @@ jobs:
             | grep -q 'recall_facts'
           curl -sf http://127.0.0.1:3000/fn/sourcefield/agent \
             -H 'Content-Type: application/json' \
-            -d '{"input":{"agentId":"agent-seed","model":"pi-runner/local","prompt":"SourceField 强度规则","dbm":-10}}' \
+            -d '{"input":{"agentId":"agent-seed","model":"pi-runner/local","prompt":"SourceField 强度规则"}}' \
             | grep -q '"singleRound":true'

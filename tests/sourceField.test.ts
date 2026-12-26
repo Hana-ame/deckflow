@@ -164,11 +164,12 @@ test('local static fallback mirrors pi-runner single-round semantics', () => {
     agentId: 'agent-seed',
     model: 'test/local',
     prompt: 'SourceField 的强度规则是什么？',
-    dbm: -10,
   });
   assert.equal(result.singleRound, true);
+  assert.equal(result.dbm, -10);
   assert.equal(result.toolCalls.length, 1);
   assert.equal(result.toolCalls[0].tool, 'recall_facts');
+  assert.equal(result.toolCalls[0].arguments.dbm, -10);
   assert.ok(result.facts.length <= result.recallLimit);
   assert.match(result.answer, /test\/local/);
   assert.equal(graph.version, 1);

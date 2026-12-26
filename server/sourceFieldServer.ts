@@ -4,7 +4,6 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   cloneGraph,
-  createInitialGraph,
   dbmInfo,
   enforceDegrees,
   graphStats,
@@ -14,6 +13,7 @@ import {
   upsertFact,
 } from '../src/engine/sourceField.ts';
 import type { FieldGraph } from '../src/engine/sourceField.ts';
+import { SourceFieldDb } from './sourceFieldDb.ts';
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -26,11 +26,16 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+export interface SourceFieldAppOptions {
+  /** SQLite file path; defaults to SOURCEFIELD_DB_PATH or data/sourcefield.db. Use ':memory:' for tests. */
+  dbPath?: string;
+}
+
 const MCP_TOOLS = [
   {
     name: 'recall_facts',
     description:
-      '按 dBm 强度为指定 agent 召回基础事实（text → agent），并写回潜线；0 dBm 最严（1 条，度数上限 2），-10/-20 dBm 逐级放宽，超度时自动插入隔离中继框。',
+      '在画布统一 DB 上按 tool 调用参数 dBm 为 agent 召回基础事实（text → agent）并写回潜线；0 dBm 最严（1 条，度数上限 2），-10/-20 dBm 逐级放宽，超度时自动插入隔离中继框。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -38,7 +43,7 @@ const MCP_TOOLS = [
         query: { type: 'string', description: '召回查询，缺省用 agent 的 prompt' },
         dbm: {
           type: 'number',
-          description: '调阅强度：0、-10、-20、-30…，默认 -10',
+          description: '由 tool 调用自行指定的调阅强度：0、-10、-20、-30…，缺省 -10',
           default: -10,
         },
       },
@@ -48,13 +53,13 @@ const MCP_TOOLS = [
   {
     name: 'upsert_fact',
     description:
-      '新增一条基础事实文本框；可指定 sourceAgentId 和 dBm 直接连到某个 agent，并执行出入度控制。',
+      '在画布统一 DB 中新增基础事实文本框；可指定 sourceAgentId 和 dBm 直接连到某个 agent，并执行出入度控制。',
     inputSchema: {
       type: 'object',
       properties: {
         text: { type: 'string', description: '基础事实正文' },
         sourceAgentId: { type: 'string', description: '可选：来源 agent id' },
-        dbm: { type: 'number', default: -10 },
+        dbm: { type: 'number', description: '由 tool 调用指定的 dBm', default: -10 },
       },
       required: ['text'],
     },
@@ -62,7 +67,7 @@ const MCP_TOOLS = [
   {
     name: 'list_connections',
     description:
-      '列出当前事实流向（text → agent）与连线强度 dBm；不传递 agentId 则列出全部。',
+      '从画布统一 DB 读取事实流向（text → agent）与连线强度 dBm；不传递 agentId 则列出全部。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -72,7 +77,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'get_graph',
-    description: '返回当前 SourceField 完整图数据（nodes 与 latent edges）。',
+    description: '从画布统一 DB 返回当前 SourceField 完整图数据（nodes 与 latent edges）。',
     inputSchema: { type: 'object', properties: {} },
   },
 ];
@@ -94,75 +99,102 @@ function listConnections(graph: FieldGraph, agentId?: string) {
     });
 }
 
-export function createSourceFieldApp() {
+export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
-  let graph: FieldGraph = createInitialGraph();
+  // Canvas /api/* and every tool call below all read/write this single SQLite DB.
+  const db = new SourceFieldDb(
+    options.dbPath ??
+      process.env.SOURCEFIELD_DB_PATH ??
+      path.resolve(process.cwd(), 'data', 'sourcefield.db')
+  );
+  app.locals.db = db;
+  app.locals.dbPath = options.dbPath ?? process.env.SOURCEFIELD_DB_PATH ?? 'data/sourcefield.db';
+
   let lastRun: Record<string, unknown> | null = null;
 
   function syncGraph(next: unknown): FieldGraph {
     if (!isFieldGraph(next)) {
       throw new Error('Invalid FieldGraph payload');
     }
-    graph = cloneGraph(next);
-    return graph;
+    db.writeGraph(cloneGraph(next));
+    return db.readGraph();
   }
 
-  function callTool(name: string, args: Record<string, unknown> = {}) {
+  function callTool(
+    targetDb: SourceFieldDb,
+    name: string,
+    args: Record<string, unknown> = {}
+  ) {
     if (name === 'recall_facts') {
       const agentId = String(args.agentId ?? '');
-      const result = recallFacts(graph, {
+      const current = targetDb.readGraph();
+      const result = recallFacts(current, {
         agentId,
         query: typeof args.query === 'string' ? args.query : undefined,
         dbm: normalizeDbm(args.dbm),
       });
-      graph = result.graph;
+      targetDb.writeGraph(result.graph);
+      const nextGraph = targetDb.readGraph();
       return {
         ...result,
         graph: undefined,
         dbmInfo: dbmInfo(result.dbm),
-        connections: listConnections(graph, agentId),
+        connections: listConnections(nextGraph, agentId),
       };
     }
 
     if (name === 'upsert_fact') {
       const text = String(args.text ?? '');
       if (!text.trim()) throw new Error('text is required');
-      const result = upsertFact(graph, {
+      const current = targetDb.readGraph();
+      const result = upsertFact(current, {
         text,
         sourceAgentId:
           typeof args.sourceAgentId === 'string' ? args.sourceAgentId : undefined,
         dbm: normalizeDbm(args.dbm),
       });
-      graph = result.graph;
+      targetDb.writeGraph(result.graph);
       return { ...result, graph: undefined };
     }
 
     if (name === 'list_connections') {
+      const current = targetDb.readGraph();
       return {
         connections: listConnections(
-          graph,
+          current,
           typeof args.agentId === 'string' ? args.agentId : undefined
         ),
-        count: graph.edges.length,
+        count: current.edges.length,
       };
     }
 
     if (name === 'get_graph') {
-      return { graph: cloneGraph(graph), stats: graphStats(graph) };
+      const current = targetDb.readGraph();
+      return { graph: cloneGraph(current), stats: graphStats(current) };
     }
 
     if (name === 'enforce_degrees') {
-      const forced = enforceDegrees(graph, normalizeDbm(args.dbm));
-      graph = forced.graph;
+      const current = targetDb.readGraph();
+      const forced = enforceDegrees(current, normalizeDbm(args.dbm));
+      targetDb.writeGraph(forced.graph);
       return forced;
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);
   }
 
+  function createContext(targetDb: SourceFieldDb) {
+    return {
+      mcpCall: async (toolName: string, args?: Record<string, unknown>) =>
+        callTool(targetDb, toolName, args ?? {}),
+      dbmInfo,
+    };
+  }
+
   app.get('/api/state', (_req, res) => {
+    const graph = db.readGraph();
     res.json({ ok: true, graph, stats: graphStats(graph), lastRun });
   });
 
@@ -180,6 +212,7 @@ export function createSourceFieldApp() {
       ok: true,
       endpoint: '/mcp',
       protocol: 'MCP JSON-RPC 2.0 over HTTP POST',
+      database: 'shared canvas SQLite DB',
       tools: MCP_TOOLS,
     });
   });
@@ -219,9 +252,9 @@ export function createSourceFieldApp() {
         result: {
           protocolVersion: '2025-03-26',
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'sourcefield', version: '0.1.0' },
+          serverInfo: { name: 'sourcefield', version: '0.2.0' },
           instructions:
-            'SourceField fact canvas. Call recall_facts with dBm 0/-10/-20 to retrieve text facts for an agent. Fact edges only flow text → agent.',
+            'SourceField fact canvas backed by one shared SQLite DB. Each tool call specifies its own dBm (0 strict, -10/-20 wider). Canvas and tools read/write the same DB. Fact edges only flow text → agent.',
         },
       });
       return;
@@ -244,7 +277,7 @@ export function createSourceFieldApp() {
           arguments?: Record<string, unknown>;
         };
         if (!params.name) throw new Error('tools/call requires params.name');
-        const payload = callTool(params.name, params.arguments ?? {});
+        const payload = callTool(db, params.name, params.arguments ?? {});
         res.json({
           jsonrpc: '2.0',
           id,
@@ -292,9 +325,6 @@ export function createSourceFieldApp() {
     }
 
     try {
-      if (req.body?.graph !== undefined) {
-        syncGraph(req.body.graph);
-      }
       const input =
         req.body?.input && typeof req.body.input === 'object' ? req.body.input : {};
       delete requireFromHere.cache[fnPath];
@@ -306,18 +336,14 @@ export function createSourceFieldApp() {
         throw new Error('Function must export { main, testCases } (pi-runner contract)');
       }
 
-      const ctx = {
-        mcpCall: async (toolName: string, args?: Record<string, unknown>) =>
-          callTool(toolName, args ?? {}),
-        dbmInfo,
-      };
-      const result = await fnModule.main(input, ctx);
+      const result = await fnModule.main(input, createContext(db));
       lastRun = {
         input,
         result,
         at: Date.now(),
         function: `${folder}/${name}`,
       };
+      const graph = db.readGraph();
       res.json({ ok: true, result, graph, stats: graphStats(graph) });
     } catch (error) {
       res.status(500).json({ ok: false, error: String(error) });
@@ -340,14 +366,17 @@ export function createSourceFieldApp() {
       };
       const results = [];
       for (const testCase of fnModule.testCases) {
-        const baseline = cloneGraph(createInitialGraph());
-        graph = baseline;
-        const result = await fnModule.main(testCase.input ?? {}, {
-          mcpCall: async (toolName: string, args?: Record<string, unknown>) =>
-            callTool(toolName, args ?? {}),
-          dbmInfo,
-        });
-        results.push({ name: testCase.name ?? 'unnamed', ok: true, result });
+        // testCases use isolated in-memory DBs so they never mutate the canvas DB.
+        const testDb = new SourceFieldDb(':memory:');
+        try {
+          const result = await fnModule.main(
+            testCase.input ?? {},
+            createContext(testDb)
+          );
+          results.push({ name: testCase.name ?? 'unnamed', ok: true, result });
+        } finally {
+          testDb.close();
+        }
       }
       res.json({ ok: true, results });
     } catch (error) {
@@ -356,7 +385,13 @@ export function createSourceFieldApp() {
   });
 
   app.get('/health', (_req, res) => {
-    res.json({ ok: true, service: 'sourcefield', stats: graphStats(graph) });
+    const graph = db.readGraph();
+    res.json({
+      ok: true,
+      service: 'sourcefield',
+      dbPath: app.locals.dbPath,
+      stats: graphStats(graph),
+    });
   });
 
   return app;

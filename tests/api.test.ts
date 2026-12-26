@@ -3,11 +3,12 @@ import test, { after, before } from 'node:test';
 import type { Server } from 'node:http';
 import { createSourceFieldApp } from '../server/sourceFieldServer.ts';
 
+let app: ReturnType<typeof createSourceFieldApp>;
 let server: Server;
 let baseUrl = '';
 
 before(async () => {
-  const app = createSourceFieldApp();
+  app = createSourceFieldApp({ dbPath: ':memory:' });
   await new Promise<void>((resolve) => {
     server = app.listen(0, '127.0.0.1', () => resolve());
   });
@@ -20,6 +21,7 @@ after(async () => {
   await new Promise<void>((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
+  (app.locals.db as { close: () => void }).close();
 });
 
 async function rpc(method: string, params: Record<string, unknown>, id: number) {
@@ -117,7 +119,6 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
         agentId: 'agent-seed',
         model: 'pi-runner/local',
         prompt: 'SourceField 的强度规则是什么？',
-        dbm: -10,
       },
     }),
   });
@@ -125,8 +126,10 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(response.status, 200);
   assert.equal(data.ok, true);
   assert.equal(data.result.singleRound, true);
+  assert.equal(data.result.dbm, -10);
   assert.equal(data.result.toolCalls.length, 1);
   assert.equal(data.result.toolCalls[0].tool, 'recall_facts');
+  assert.equal(data.result.toolCalls[0].arguments.dbm, -10);
   assert.ok(data.result.facts.length <= data.result.recallLimit);
 
   const testResponse = await fetch(`${baseUrl}/fn/sourcefield/agent/test`, {
@@ -138,4 +141,67 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(testData.ok, true);
   assert.equal(testData.results.length, 2);
   assert.ok(testData.results.every((item: any) => item.ok));
+});
+
+test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the tool call', async () => {
+  const stateResponse = await fetch(`${baseUrl}/api/state`);
+  const state = (await stateResponse.json()) as any;
+  const graph = state.graph;
+  graph.nodes.push({
+    id: 'text-shared-db',
+    type: 'text',
+    x: 120,
+    y: 420,
+    text: '统一 DB 事实：SourceField 共享 SQLite，调阅强度由 tool 参数指定',
+    origin: 'user',
+    createdAt: Date.now(),
+  });
+  const syncResponse = await fetch(`${baseUrl}/api/sync`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ graph }),
+  });
+  assert.equal(syncResponse.status, 200);
+
+  const mcpResponse = await fetch(`${baseUrl}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: {
+        name: 'recall_facts',
+        arguments: {
+          agentId: 'agent-seed',
+          query: '统一 DB 事实 SourceField 共享 SQLite 调阅强度 tool 参数',
+          dbm: -10,
+        },
+      },
+    }),
+  });
+  const mcpData = (await mcpResponse.json()) as any;
+  const payload = JSON.parse(mcpData.result.content[0].text);
+  assert.ok(
+    payload.facts.some((fact: any) => fact.id === 'text-shared-db'),
+    'MCP recall_facts must read the fact written by canvas /api/sync from the same DB'
+  );
+  assert.equal(payload.dbm, -10);
+
+  const fnResponse = await fetch(`${baseUrl}/fn/sourcefield/agent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      input: {
+        agentId: 'agent-seed',
+        model: 'pi-runner/local',
+        prompt: '统一 DB 事实：调阅强度由 tool 参数指定吗？',
+      },
+    }),
+  });
+  const fnData = (await fnResponse.json()) as any;
+  assert.equal(fnData.ok, true);
+  assert.equal(fnData.result.dbm, -10);
+  assert.ok(fnData.result.facts.some((fact: any) => fact.id === 'text-shared-db'));
+  assert.ok(fnData.graph.nodes.some((node: any) => node.id === 'text-shared-db'));
 });

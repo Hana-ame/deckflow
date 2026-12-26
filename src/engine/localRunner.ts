@@ -1,4 +1,4 @@
-import { normalizeDbm, recallFacts } from './sourceField';
+import { recallFacts } from './sourceField';
 import type { FieldGraph, RecalledFact } from './sourceField';
 
 export interface LocalToolCallLog {
@@ -25,6 +25,9 @@ export interface LocalAgentRunResult {
   toolCalls: LocalToolCallLog[];
 }
 
+// 调阅强度由 tool 调用自己指定，画布 UI 与 agent input 都不携带 dBm。
+const TOOL_DBM = -10;
+
 function truncate(text: string, maxLength: number): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   return clean.length > maxLength ? `${clean.slice(0, maxLength - 1)}…` : clean;
@@ -36,22 +39,26 @@ function truncate(text: string, maxLength: number): string {
  */
 export function runAgentLocally(
   graph: FieldGraph,
-  input: { agentId: string; model?: string; prompt?: string; dbm?: number }
+  input: { agentId: string; model?: string; prompt?: string }
 ): { result: LocalAgentRunResult; graph: FieldGraph } {
-  const dbm = normalizeDbm(input.dbm);
   const model = input.model?.trim() || 'pi-runner/local';
   const prompt = input.prompt?.trim() || '';
+  const toolCallArgs = {
+    agentId: input.agentId,
+    query: prompt,
+    dbm: TOOL_DBM,
+  };
   const recall = recallFacts(graph, {
     agentId: input.agentId,
     query: prompt,
-    dbm,
+    dbm: TOOL_DBM,
   });
   const facts = recall.facts;
   const lines = facts.length
     ? facts.map((fact, index) => `${index + 1}. ${truncate(fact.text, 140)}`)
     : ['（没有召回到事实）'];
   const answer = [
-    `[${model}] 单轮执行完成 · ${dbm} dBm（召回上限 ${recall.limit}，度数上限 ${recall.degreeLimit}）`,
+    `[${model}] 单轮执行完成 · tool dBm=${TOOL_DBM}（召回上限 ${recall.limit}，度数上限 ${recall.degreeLimit}）`,
     ...lines,
   ].join('\n');
 
@@ -61,7 +68,7 @@ export function runAgentLocally(
       agentId: input.agentId,
       model,
       prompt,
-      dbm,
+      dbm: TOOL_DBM,
       singleRound: true,
       answer,
       facts,
@@ -71,7 +78,7 @@ export function runAgentLocally(
       toolCalls: [
         {
           tool: 'recall_facts',
-          arguments: { agentId: input.agentId, query: prompt, dbm },
+          arguments: toolCallArgs,
           returned: facts.length,
           limit: recall.limit,
           addedEdges: recall.addedEdges,

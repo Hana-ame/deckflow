@@ -26,7 +26,6 @@ import {
   dbmInfo,
   graphStats,
   isFieldGraph,
-  normalizeDbm,
 } from './engine/sourceField';
 import { runAgentLocally } from './engine/localRunner';
 import type {
@@ -41,7 +40,6 @@ const TEXT_WIDTH = 348;
 const AGENT_WIDTH = 392;
 const TEXT_PORT_Y = 118;
 const AGENT_PORT_Y = 124;
-const DBM_OPTIONS = [0, -10, -20, -30, -40];
 
 interface ToolCallLog {
   tool: string;
@@ -147,8 +145,8 @@ export default function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     initialGraph.nodes.find((node) => node.type === 'agent')?.id ?? null
   );
-  const [dbm, setDbm] = useState(-10);
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
+  const [hydrated, setHydrated] = useState(false);
   const [runningAgentId, setRunningAgentId] = useState<string | null>(null);
   const [agentResults, setAgentResults] = useState<Record<string, AgentRunResult>>({});
   const [lastRun, setLastRun] = useState<AgentRunResult | null>(null);
@@ -158,7 +156,6 @@ export default function App() {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const stats = useMemo(() => graphStats(graph), [graph]);
-  const dbmMeta = useMemo(() => dbmInfo(dbm), [dbm]);
 
   const showToast = useCallback(
     (text: string, kind: ToastState['kind'] = 'info') => {
@@ -175,8 +172,36 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  // Persist locally and best-effort sync the server-side graph used by MCP.
+  // Unified DB hydration: with a backend, the server SQLite DB is the source of
+// truth shared by canvas and tools; static hosting falls back to localStorage.
   useEffect(() => {
+    let cancelled = false;
+    fetch('/api/state')
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok || !data?.ok || !isFieldGraph(data.graph)) {
+          throw new Error('state unavailable');
+        }
+        if (cancelled) return;
+        const next = cloneGraph(data.graph);
+        graphRef.current = next;
+        setGraph(next);
+        setApiOnline(true);
+      })
+      .catch(() => {
+        if (!cancelled) setApiOnline(false);
+      })
+      .finally(() => {
+        if (!cancelled) setHydrated(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist locally and sync canvas edits into the shared server DB.
+  useEffect(() => {
+    if (!hydrated) return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(graph));
     } catch {
@@ -200,7 +225,7 @@ export default function App() {
         });
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [graph, apiOnline]);
+  }, [graph, hydrated, apiOnline]);
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -253,15 +278,17 @@ export default function App() {
 
   useEffect(() => {
     if (
-      !hasFittedRef.current &&
-      canvasSize.width > 0 &&
-      canvasSize.height > 0 &&
-      graphRef.current.nodes.length > 0
+      !hydrated ||
+      hasFittedRef.current ||
+      canvasSize.width === 0 ||
+      canvasSize.height === 0 ||
+      graphRef.current.nodes.length === 0
     ) {
-      hasFittedRef.current = true;
-      centerGraph(graphRef.current);
+      return;
     }
-  }, [canvasSize.width, canvasSize.height, centerGraph]);
+    hasFittedRef.current = true;
+    centerGraph(graphRef.current);
+  }, [hydrated, canvasSize.width, canvasSize.height, centerGraph]);
 
   useEffect(() => {
     if (!mcpOpen) return;
@@ -383,29 +410,38 @@ export default function App() {
       }
       setRunningAgentId(agent.id);
       try {
+        // dBm 不在 UI/agent input 中指定：由 tools 调用自己携带。
         const input = {
           agentId: agent.id,
           model: agent.model?.trim() || 'pi-runner/local',
           prompt: agent.prompt.trim(),
-          dbm: normalizeDbm(dbm),
         };
 
         let data: { ok?: boolean; result?: AgentRunResult; graph?: FieldGraph; error?: string } | null =
           null;
         let apiResponded = false;
-        try {
-          const response = await fetch('/fn/sourcefield/agent', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ graph: graphRef.current, input }),
-          });
-          const contentType = response.headers.get('content-type') || '';
-          if (contentType.includes('application/json')) {
-            data = await response.json();
-            apiResponded = true;
+        if (apiOnline !== false) {
+          try {
+            // Canvas 编辑先写入统一 DB，随后 tools 在同一 DB 上读写。
+            const syncResponse = await fetch('/api/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ graph: graphRef.current }),
+            });
+            if (!syncResponse.ok) throw new Error('canvas DB sync failed');
+            const response = await fetch('/fn/sourcefield/agent', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ input }),
+            });
+            const contentType = response.headers.get('content-type') || '';
+            if (contentType.includes('application/json')) {
+              data = await response.json();
+              apiResponded = true;
+            }
+          } catch {
+            // Network unavailable on static hosting: fall through to local runner.
           }
-        } catch {
-          // Network unavailable on static hosting: fall through to local runner.
         }
 
         let nextGraph: FieldGraph;
@@ -432,7 +468,7 @@ export default function App() {
         setLastRun(result);
         const isolated = result.isolatedNodeIds?.length ?? 0;
         showToast(
-          `${apiResponded ? '单轮运行完成' : '静态页本地回退'} · ${result.dbm} dBm · 召回 ${
+          `${apiResponded ? '单轮运行完成' : '静态页本地回退'} · tool dBm=${result.dbm} · 召回 ${
             result.facts?.length ?? 0
           } 条` + (isolated > 0 ? ` · 自动插入 ${isolated} 个隔离框` : '')
         );
@@ -442,7 +478,7 @@ export default function App() {
         setRunningAgentId(null);
       }
     },
-    [dbm, showToast]
+    [apiOnline, showToast]
   );
 
   const hoveredEdges = useMemo(() => {
@@ -575,7 +611,7 @@ export default function App() {
             潜线 {stats.edges}
           </span>
           <span className="rounded-full border border-sky-400/25 bg-sky-400/[0.07] px-2.5 py-1 text-sky-300">
-            {dbmMeta.label}
+            dBm 由 tool 调用指定
           </span>
           {apiOnline === false && (
             <span
@@ -588,21 +624,6 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <label className="hidden md:flex items-center gap-2 text-[11px] text-[#8E99AD]">
-            <span className="whitespace-nowrap">调阅强度</span>
-            <select
-              aria-label="调阅强度 dBm"
-              value={dbm}
-              onChange={(event) => setDbm(Number(event.target.value))}
-              className="rounded-md border border-[#2A3143] bg-[#171B25] px-2 py-1.5 text-[11px] text-[#E2E8F3] outline-none focus:border-sky-400/60"
-            >
-              {DBM_OPTIONS.map((option) => (
-                <option key={option} value={option}>
-                  {option} dBm
-                </option>
-              ))}
-            </select>
-          </label>
           <button
             type="button"
             onClick={() => handleAddNode('text')}
@@ -940,7 +961,7 @@ export default function App() {
                       <div className="text-[10px] leading-4 text-[#6F7A90]">
                         只用 prompt 跑一轮
                         <br />
-                        调阅强度由顶部 dBm 控制
+                        dBm 由 tool 调用参数指定
                       </div>
                       <button
                         type="button"
@@ -1005,9 +1026,9 @@ export default function App() {
           <span className="text-[#C7D0E0]">默认隐藏全部潜线</span> · hover 任一框才高亮关联框并显示{' '}
           <span className="text-sky-300">text → agent</span> 连线与 dBm。
           <br />
-          0 dBm 最严（召回 {dbmInfo(0).recallLimit} 条 / 度数 {dbmInfo(0).degreeLimit}），
-          -10 dBm 放宽（召回 {dbmInfo(-10).recallLimit} 条 / 度数 {dbmInfo(-10).degreeLimit}）。
-          超度自动插入隔离中继。
+          dBm 由 tool 调用参数自行指定：0 dBm 最严（召回 {dbmInfo(0).recallLimit} 条 / 度数{' '}
+          {dbmInfo(0).degreeLimit}），-10 dBm 放宽（召回 {dbmInfo(-10).recallLimit} 条 / 度数{' '}
+          {dbmInfo(-10).degreeLimit}）。超度自动插入隔离中继。
         </div>
 
         {/* Hover hint */}
@@ -1030,7 +1051,7 @@ export default function App() {
               <div>
                 <h2 className="text-[14px] font-semibold text-[#F1F5FA]">MCP 与 pi-runner 接口</h2>
                 <p className="mt-0.5 text-[10px] text-[#7E899F]">
-                  事实画布同源数据 · 无需外部服务
+                  画布与 tools 共用同一 SQLite DB · dBm 由 tool 调用参数指定
                 </p>
               </div>
               <button
