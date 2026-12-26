@@ -9,8 +9,7 @@ import {
   recallFacts,
   setEdgeDbm,
 } from '../src/engine/deckflow.ts';
-import type { FieldGraph, FieldNode } from '../src/engine/deckflow.ts';
-import { runAgentLocally } from '../src/engine/localRunner.ts';
+import type { FieldNode } from '../src/engine/deckflow.ts';
 
 test('initial graph: one text, one agent, one latent edge', () => {
   const graph = createInitialGraph();
@@ -114,42 +113,6 @@ test('agent-to-agent edges can have their dBm changed later', () => {
   const changed = setEdgeDbm(recalled.graph, { key, dbm: -30 });
   assert.deepEqual(changed.key, key);
   assert.equal(changed.edge.dbm, -30);
-});
-
-test('local static fallback mirrors pi-runner single-round semantics', () => {
-  const { result, graph } = runAgentLocally(createInitialGraph(), {
-    agentId: 'agent-seed',
-    model: 'test/local',
-    prompt: 'DeckFlow 的强度规则是什么？',
-  });
-  assert.equal(result.singleRound, true);
-  assert.equal(result.dbm, -10);
-  assert.equal(result.toolCalls.length, 1);
-  assert.equal(result.toolCalls[0].tool, 'recall_facts');
-  assert.deepEqual(result.toolCalls[0].arguments, {
-    agentId: 'agent-seed',
-    dbm: -10,
-  });
-  assert.ok(result.facts.length <= result.recallLimit);
-  assert.match(result.answer, /test\/local/);
-  assert.equal(graph.version, 1);
-
-  const changed = runAgentLocally(createInitialGraph(), {
-    agentId: 'agent-seed',
-    model: 'test/local',
-    prompt: '请用 -20 dBm 召回 DeckFlow 的强度规则。',
-  });
-  assert.equal(changed.result.dbm, -20);
-  assert.equal(changed.graph.edges[0].dbm, -20);
-
-  assert.equal(graph.nodes.length, 3);
-  const resultNode = graph.nodes.find((node) => node.id === result.resultFactId);
-  assert.ok(resultNode);
-  assert.equal(resultNode.type, 'text');
-  assert.equal('origin' in resultNode, false);
-  assert.equal('dbm' in resultNode, false);
-  assert.equal(resultNode.text, result.answer);
-  assert.equal(graph.edges.length, 1);
 });
 
 test('appendAgentResultFact adds a standalone text fact below the producing agent', () => {

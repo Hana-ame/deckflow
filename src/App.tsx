@@ -7,10 +7,8 @@ import {
   createInitialGraph,
   isFieldGraph,
 } from './engine/deckflow';
-import { runAgentLocally } from './engine/localRunner';
 import type { FieldEdge, FieldGraph, FieldNode } from './engine/deckflow';
 
-const STORAGE_KEY = 'deckflow.graph.v1';
 const TEXT_WIDTH = 340;
 const AGENT_WIDTH = 380;
 const TEXT_PORT_Y = 84;
@@ -20,16 +18,6 @@ interface AgentRunResult {
   dbm: number;
   answer?: string;
   resultFactId?: string;
-}
-
-function loadInitialGraph(): FieldGraph {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null') as unknown;
-    if (isFieldGraph(parsed) && parsed.nodes.length > 0) return cloneGraph(parsed);
-  } catch {
-    // broken local storage -> fresh graph
-  }
-  return createInitialGraph();
 }
 
 function nodeWidth(node: FieldNode): number {
@@ -54,7 +42,7 @@ function edgePath(from: FieldNode, to: FieldNode) {
 }
 
 export default function App() {
-  const [graph, setGraph] = useState<FieldGraph>(() => loadInitialGraph());
+  const [graph, setGraph] = useState<FieldGraph>(() => createInitialGraph());
   const graphRef = useRef(graph);
   graphRef.current = graph;
   const mainRef = useRef<HTMLElement>(null);
@@ -94,13 +82,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!hydrated) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(graph));
-    } catch {
-      // ignore quota errors
-    }
-    if (apiOnline === false) return;
+    if (!hydrated || apiOnline === false) return;
     const timer = window.setTimeout(() => {
       fetch('/api/sync', {
         method: 'POST',
@@ -225,7 +207,7 @@ export default function App() {
   );
 
   const runAgent = useCallback(async (agent: FieldNode) => {
-    if (!agent.prompt?.trim()) return;
+    if (!agent.prompt?.trim() || apiOnline === false) return;
     setRunning(agent.id);
     try {
       const input = {
@@ -234,53 +216,27 @@ export default function App() {
         prompt: agent.prompt.trim(),
       };
 
-      let nextGraph: FieldGraph | null = null;
-      let result: AgentRunResult | null = null;
-      let serverError = '';
-
-      if (apiOnline !== false) {
-        try {
-          const synced = await fetch('/api/sync', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ graph: graphRef.current }),
-          });
-          if (!synced.ok) throw new Error('sync failed');
-          const response = await fetch('/fn/deckflow/agent', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ input }),
-          });
-          if ((response.headers.get('content-type') || '').includes('application/json')) {
-            const data = (await response.json()) as {
-              ok?: boolean;
-              error?: string;
-              result?: AgentRunResult;
-              graph?: FieldGraph;
-            };
-            if (data.ok && data.graph && data.result) {
-              nextGraph = data.graph;
-              result = data.result;
-              setApiOnline(true);
-            } else {
-              serverError = data.error || '运行失败';
-            }
-          }
-        } catch {
-          // no backend (static hosting) -> local runner below
-        }
+      const synced = await fetch('/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ graph: graphRef.current }),
+      });
+      if (!synced.ok) throw new Error('sync failed');
+      const response = await fetch('/fn/deckflow/agent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ input }),
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+        result?: AgentRunResult;
+        graph?: FieldGraph;
+      };
+      if (data.ok && data.graph && data.result) {
+        graphRef.current = data.graph;
+        setGraph(data.graph);
       }
-
-      if (serverError) throw new Error(serverError);
-      if (!nextGraph || !result) {
-        const local = runAgentLocally(graphRef.current, input);
-        nextGraph = local.graph;
-        result = local.result;
-        setApiOnline(false);
-      }
-
-      graphRef.current = nextGraph;
-      setGraph(nextGraph);
     } catch (error) {
       console.error(error);
     } finally {
@@ -486,7 +442,7 @@ export default function App() {
               <div className="flex justify-end">
                 <button
                   type="button"
-                  disabled={running !== null || !node.prompt?.trim()}
+                  disabled={running !== null || !node.prompt?.trim() || apiOnline === false}
                   onClick={() => void runAgent(node)}
                   className="flex items-center gap-1.5 rounded-md bg-violet-500/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50 cursor-pointer"
                 >

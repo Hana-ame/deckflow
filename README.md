@@ -12,7 +12,7 @@
 - **画布**：拖卡片移动；拖空白无限平移；滚轮缩放。hover 卡片时高亮相关卡片并显示连线与 dBm。
 - **连线 key**：二元数组 `[src, dst]`（如 `["text-seed", "agent-seed"]`）；来源可以是 text 或 agent 卡片，目标是 agent 卡片。
 - **统一 DB**：画布、MCP、pi-runner 函数共用一个 SQLite 文件（默认 `data/deckflow.db`，`DECKFLOW_DB_PATH` 可覆盖；测试用 `:memory:`）。
-- **静态页**：没有后端时自动回退到浏览器本地单轮 runner + localStorage。
+- **静态页**：GitHub Pages 只展示静态画布；MCP、Agent 执行与统一 DB 需运行本机服务。
 
 ## MCP
 
@@ -56,5 +56,5 @@ npm run verify    # lint + test + build
 ## 部署
 
 - `CI`：push / PR 跑 lint、test、build 与本地服务 smoke。
-- `Deploy Pages`：push main 构建静态页到 GitHub Pages；无后端时自动使用本地 runner。
+- `Deploy Pages`：push main 构建静态页到 GitHub Pages；MCP 与 Agent 执行使用本机服务。
 - 本机完整数据库与 MCP 服务需要 `npm run dev` / `npm start`。

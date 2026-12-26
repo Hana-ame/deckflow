@@ -235,8 +235,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     });
   });
 
-  // pi-runner compatible function execution surface:
-  // POST /fn/:folder/:name with a module exporting { main, testCases }.
+  // pi-runner compatible function execution surface.
   app.post('/fn/:folder/:name', async (req, res) => {
     const folder = String(req.params.folder);
     const name = String(req.params.name);

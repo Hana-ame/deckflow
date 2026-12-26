@@ -24,16 +24,13 @@ interface NodeRow {
 }
 
 interface EdgeRow {
-  id: string;
   from_node: string;
   to_node: string;
   dbm: number;
 }
 
 /**
- * Unified DeckFlow database.
- * Canvas reads/writes (/api/state, /api/sync) and every MCP / pi-runner tool call
- * use this single SQLite store.
+ * Single DeckFlow SQLite store shared by the canvas API, MCP tools and pi-runner.
  */
 export class DeckFlowDb {
   private readonly db: DatabaseSync;
@@ -51,21 +48,17 @@ export class DeckFlowDb {
     if (resolved !== ':memory:') {
       this.db.exec('PRAGMA journal_mode = WAL');
     }
-    this.migrate();
-    const seeded = this.db
-      .prepare("SELECT value FROM meta WHERE key = 'seeded'")
-      .get() as { value?: string } | undefined;
-    if (!seeded?.value) {
+    this.createTables();
+    const row = this.db.prepare('SELECT COUNT(*) AS count FROM nodes').get() as {
+      count: number;
+    };
+    if (Number(row.count) === 0) {
       this.writeGraph(createInitialGraph());
     }
   }
 
-  private migrate(): void {
+  private createTables(): void {
     this.db.exec(`
-      CREATE TABLE IF NOT EXISTS meta (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS nodes (
         id TEXT PRIMARY KEY,
         type TEXT NOT NULL CHECK (type IN ('text', 'agent')),
@@ -77,11 +70,10 @@ export class DeckFlowDb {
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS edges (
-        id TEXT PRIMARY KEY,
         from_node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
         to_node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-        dbm INTEGER NOT NULL DEFAULT -10,
-        UNIQUE (from_node, to_node)
+        dbm INTEGER NOT NULL,
+        PRIMARY KEY (from_node, to_node)
       );
     `);
   }
@@ -95,7 +87,7 @@ export class DeckFlowDb {
       .all() as unknown as NodeRow[];
     const edgeRows = this.db
       .prepare(
-        `SELECT id, from_node, to_node, dbm
+        `SELECT from_node, to_node, dbm
          FROM edges ORDER BY rowid ASC`
       )
       .all() as unknown as EdgeRow[];
@@ -145,21 +137,12 @@ export class DeckFlowDb {
       }
 
       const insertEdge = this.db.prepare(
-        `INSERT OR REPLACE INTO edges (id, from_node, to_node, dbm)
-         VALUES (?, ?, ?, ?)`
+        `INSERT INTO edges (from_node, to_node, dbm) VALUES (?, ?, ?)`
       );
       for (const edge of graph.edges) {
-        insertEdge.run(
-          JSON.stringify(edge.key),
-          edge.key[0],
-          edge.key[1],
-          edge.dbm
-        );
+        insertEdge.run(edge.key[0], edge.key[1], edge.dbm);
       }
 
-      this.db
-        .prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded', '1')")
-        .run();
       this.db.exec('COMMIT');
     } catch (error) {
       this.db.exec('ROLLBACK');
