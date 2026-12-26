@@ -10,8 +10,9 @@
 
 ## 核心规则
 
-- **源点（text）**：只保存一条基础事实，是 tools 可读的事实源。
-- **代理点（agent）**：只填**模型**与**提示词**；每个 agent 只用该 prompt 运行一轮，不把事实拼进 prompt。运行结果会追加成一个新的源点（事实框），不是只留在 agent 卡片里。
+- **只有两种框**：
+  - **文本框（text）**：保存一条事实，是 tools 可读的事实源。
+  - **Agent 框（agent）**：填 pi-runner 跑法、写 prompt、点「执行」跑一轮；不把事实拼进 prompt，事实由 tools 召回。运行结果会追加成一个新的普通文本框，不是只留在 Agent 框里。
 - **潜线（latent edges）**：方向固定为 `text → agent`，连线 key 就是 `src-dst`（即 `${from}-${to}`，如 `text-seed-agent-seed`）。初始画布不显示任何连线；只有 hover 某个框时才高亮关联框并显示相关连线与强度 `dBm`。
 - **可变的 dBm 强度**：dBm 存在每条 `src-dst` 连线上，不在 UI 或 agent input 里选择；**由 agent 的 tool 调用自己指定、可以随时改**（`recall_facts` 按本次 dBm 更新涉及的 `src-dst` 连线；`set_dbm` 按 `key` 修改任意已有连线）。prompt 中写 `-20 dBm` / `dBm=-20` 时本地 stub agent 会把本次 tool dBm 调到该值，缺省 `-10`。`0 dBm` 最严格，`-10 / -20 / -30 / -40 dBm` 逐级放宽。
 
@@ -23,7 +24,8 @@
 | -30 | 7 | 2 | 8 |
 | -40 | 9 | 3 | 10 |
 
-- **agent 结果也是事实框**：agent 跑完一轮后，答案会作为一个新的 text 框（`origin: "result"`，独立节点，不自动连边）追加到画布与统一 DB，位置在生产它的 agent 下方；后续其他 agent 可以通过 tools 像普通事实一样召回它。接口返回值里带 `resultFactId`。
+- **节点不分来源/类型标签**：数据层只有 `type: "text" | "agent"` 两种节点，没有 `origin` 或节点级 `dbm` 字段；初始、手动新建、自动隔离、agent 结果写出的都是同一种普通文本框/Agent 框。强度 dBm 只存在连线上。
+- **agent 结果也是文本框**：agent 跑完一轮后，答案作为一个新的普通 text 框（独立节点，不自动连边）追加到画布与统一 DB，位置在生产它的 Agent 框下方；后续其他 agent 可以通过 tools 像普通事实一样召回它。接口返回值里带 `resultFactId`。
 - **自动隔离**：
   - agent 入度超限 → 溢出边移到自动插入的隔离中继 agent + 中继事实源，再由一条新边交给原 agent。
   - text 出度超限 → 自动复制一个事实源镜像文本框承接溢出边。
@@ -55,7 +57,7 @@
 
 ### pi-runner 兼容函数调用
 
-`POST /fn/sourcefield/agent`，函数模块 `functions/sourcefield/agent.cjs` 导出 `module.exports = { main, testCases }`；`main(input, ctx)` 只以 prompt 跑一轮，通过 `ctx.mcpCall('recall_facts', …)` 召回事实，`input` 不含 `dbm`，由 agent 的 tool 调用自行指定强度（prompt 指定 dBm 可改，缺省 -10）。服务端直接从统一 DB 读图并把结果写回 DB，同时把 `result.answer` 追加为一个 `origin=result` 的新 text 事实框，返回 `result.resultFactId` 与更新后的 `graph`。`POST /fn/sourcefield/agent/test` 会逐条在独立内存 DB 上运行 `testCases`。
+`POST /fn/sourcefield/agent`，函数模块 `functions/sourcefield/agent.cjs` 导出 `module.exports = { main, testCases }`；`main(input, ctx)` 只以 prompt 跑一轮，通过 `ctx.mcpCall('recall_facts', …)` 召回事实，`input` 不含 `dbm`，由 agent 的 tool 调用自行指定强度（prompt 指定 dBm 可改，缺省 -10）。服务端直接从统一 DB 读图并把结果写回 DB，同时把 `result.answer` 追加为一个新的普通 text 文本框，返回 `result.resultFactId` 与更新后的 `graph`。`POST /fn/sourcefield/agent/test` 会逐条在独立内存 DB 上运行 `testCases`。
 
 ```bash
 curl -s http://127.0.0.1:3000/fn/sourcefield/agent \

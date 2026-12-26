@@ -154,7 +154,6 @@ test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the 
     x: 120,
     y: 420,
     text: '统一 DB 事实：SourceField 共享 SQLite，调阅强度由 tool 参数指定',
-    origin: 'user',
     createdAt: Date.now(),
   });
   const syncResponse = await fetch(`${baseUrl}/api/sync`, {
@@ -210,7 +209,8 @@ test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the 
     (node: any) => node.id === fnData.result.resultFactId
   );
   assert.equal(resultFact?.type, 'text');
-  assert.equal(resultFact?.origin, 'result');
+  assert.equal('origin' in resultFact, false);
+  assert.equal('dbm' in resultFact, false);
   assert.equal(resultFact?.text, fnData.result.answer);
 });
 

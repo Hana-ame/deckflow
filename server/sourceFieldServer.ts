@@ -398,12 +398,11 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
           : typeof input.agentId === 'string'
             ? input.agentId
             : '';
-      // Agent output becomes a new fact box (text node, origin=result) in the shared DB.
+      // Agent output becomes a plain text box in the shared DB.
       if (answer.trim() && producingAgentId) {
         const appended = appendAgentResultFact(db.readGraph(), {
           agentId: producingAgentId,
           text: answer,
-          dbm: typeof resultRecord.dbm === 'number' ? resultRecord.dbm : undefined,
         });
         db.writeGraph(appended.graph);
         resultRecord.resultFactId = appended.node.id;

@@ -10,7 +10,6 @@ import type {
   FieldEdge,
   FieldGraph,
   FieldNode,
-  NodeOrigin,
 } from '../src/engine/sourceField.ts';
 
 interface NodeRow {
@@ -21,8 +20,6 @@ interface NodeRow {
   text: string | null;
   model: string | null;
   prompt: string | null;
-  dbm: number;
-  origin: string | null;
   created_at: number;
 }
 
@@ -31,19 +28,6 @@ interface EdgeRow {
   from_node: string;
   to_node: string;
   dbm: number;
-}
-
-function asOrigin(value: string | null): NodeOrigin | undefined {
-  if (
-    value === 'seed' ||
-    value === 'user' ||
-    value === 'relay' ||
-    value === 'mirror' ||
-    value === 'result'
-  ) {
-    return value;
-  }
-  return undefined;
 }
 
 /**
@@ -90,8 +74,6 @@ export class SourceFieldDb {
         text TEXT,
         model TEXT,
         prompt TEXT,
-        dbm INTEGER NOT NULL DEFAULT -10,
-        origin TEXT,
         created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS edges (
@@ -107,7 +89,7 @@ export class SourceFieldDb {
   readGraph(): FieldGraph {
     const nodeRows = this.db
       .prepare(
-        `SELECT id, type, x, y, text, model, prompt, dbm, origin, created_at
+        `SELECT id, type, x, y, text, model, prompt, created_at
          FROM nodes ORDER BY rowid ASC`
       )
       .all() as unknown as NodeRow[];
@@ -126,8 +108,6 @@ export class SourceFieldDb {
       ...(row.text !== null ? { text: row.text } : {}),
       ...(row.model !== null ? { model: row.model } : {}),
       ...(row.prompt !== null ? { prompt: row.prompt } : {}),
-      dbm: Number(row.dbm),
-      ...(asOrigin(row.origin) ? { origin: asOrigin(row.origin) } : {}),
       createdAt: Number(row.created_at),
     }));
 
@@ -151,8 +131,8 @@ export class SourceFieldDb {
 
       const insertNode = this.db.prepare(
         `INSERT INTO nodes
-          (id, type, x, y, text, model, prompt, dbm, origin, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          (id, type, x, y, text, model, prompt, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const node of graph.nodes) {
         insertNode.run(
@@ -163,8 +143,6 @@ export class SourceFieldDb {
           node.text ?? null,
           node.model ?? null,
           node.prompt ?? null,
-          node.dbm ?? -10,
-          node.origin ?? null,
           node.createdAt
         );
       }

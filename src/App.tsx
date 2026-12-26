@@ -1,5 +1,4 @@
 import {
-  Activity,
   Bot,
   Check,
   Copy,
@@ -94,18 +93,6 @@ function dbmColor(dbm: number): string {
   return '#f472b6';
 }
 
-function originLabel(origin?: FieldNode['origin']): string | null {
-  if (origin === 'relay') return '自动隔离中继';
-  if (origin === 'mirror') return '自动复制事实源';
-  if (origin === 'result') return 'agent 结果';
-  return null;
-}
-
-function truncateText(text: string, maxLength: number): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  if (clean.length <= maxLength) return clean;
-  return `${clean.slice(0, maxLength - 1)}…`;
-}
 
 function edgePath(source: FieldNode, target: FieldNode): {
   d: string;
@@ -150,7 +137,6 @@ export default function App() {
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [runningAgentId, setRunningAgentId] = useState<string | null>(null);
-  const [agentResults, setAgentResults] = useState<Record<string, AgentRunResult>>({});
   const [lastRun, setLastRun] = useState<AgentRunResult | null>(null);
   const [mcpOpen, setMcpOpen] = useState(false);
   const [mcpTools, setMcpTools] = useState<Array<{ name: string; description: string }>>([]);
@@ -297,7 +283,7 @@ export default function App() {
     const fallbackTools = [
       { name: 'recall_facts', description: '按 dBm 为 agent 召回事实并更新 src-dst 连线' },
       { name: 'set_dbm', description: '按 src-dst key 修改任意连线的 dBm' },
-      { name: 'upsert_fact', description: '新增基础事实文本框' },
+      { name: 'upsert_fact', description: '新增文本框' },
       { name: 'list_connections', description: '列出 text → agent 连线' },
       { name: 'get_graph', description: '返回完整图数据' },
     ];
@@ -335,11 +321,6 @@ export default function App() {
     }));
     setHoveredNodeId((current) => (current === nodeId ? null : current));
     setSelectedNodeId((current) => (current === nodeId ? null : current));
-    setAgentResults((current) => {
-      const next = { ...current };
-      delete next[nodeId];
-      return next;
-    });
   }, []);
 
   const handleAddNode = useCallback(
@@ -348,7 +329,7 @@ export default function App() {
       graphRef.current = next;
       setGraph(next);
       setSelectedNodeId(node.id);
-      showToast(type === 'text' ? '已新增一个基础事实文本框' : '已新增一个代理点');
+      showToast(type === 'text' ? '已新增文本框' : '已新增 Agent 框');
     },
     [showToast]
   );
@@ -357,7 +338,6 @@ export default function App() {
     const fresh = createInitialGraph();
     graphRef.current = fresh;
     setGraph(fresh);
-    setAgentResults({});
     setLastRun(null);
     setHoveredNodeId(null);
     setSelectedNodeId(fresh.nodes.find((node) => node.type === 'agent')?.id ?? null);
@@ -467,7 +447,6 @@ export default function App() {
 
         graphRef.current = nextGraph;
         setGraph(nextGraph);
-        setAgentResults((current) => ({ ...current, [agent.id]: result }));
         setLastRun(result);
         const isolated = result.isolatedNodeIds?.length ?? 0;
         showToast(
@@ -600,20 +579,20 @@ export default function App() {
               </span>
             </div>
             <p className="mt-1 text-[10px] text-[#6F7A90] whitespace-nowrap hidden sm:block">
-              极简事实画布 · hover 显线 · text → agent
+              极简事实画布 · 文本框 / Agent 框 · hover 显线 · text → agent
             </p>
           </div>
         </div>
 
         <div className="hidden lg:flex items-center gap-2 text-[11px] text-[#9AA5BA]">
           <span className="rounded-full border border-[#293042] bg-[#171B25] px-2.5 py-1">
-            源点 {stats.texts}
+            文本框 {stats.texts}
           </span>
           <span className="rounded-full border border-[#293042] bg-[#171B25] px-2.5 py-1">
-            代理点 {stats.agents}
+            Agent 框 {stats.agents}
           </span>
           <span className="rounded-full border border-[#293042] bg-[#171B25] px-2.5 py-1">
-            潜线 {stats.edges}
+            连线 {stats.edges}
           </span>
           <span className="rounded-full border border-sky-400/25 bg-sky-400/[0.07] px-2.5 py-1 text-sky-300">
             dBm 由 tool 调用指定
@@ -634,14 +613,14 @@ export default function App() {
             onClick={() => handleAddNode('text')}
             className="rounded-md border border-[#2A3143] bg-[#171B25] hover:border-sky-400/50 hover:text-sky-200 px-2.5 py-1.5 text-[11px] text-[#C6CEDD] flex items-center gap-1.5 transition-colors cursor-pointer"
           >
-            <Plus size={13} /> 源点
+            <Plus size={13} /> 文本框
           </button>
           <button
             type="button"
             onClick={() => handleAddNode('agent')}
             className="rounded-md border border-[#2A3143] bg-[#171B25] hover:border-violet-400/50 hover:text-violet-200 px-2.5 py-1.5 text-[11px] text-[#C6CEDD] flex items-center gap-1.5 transition-colors cursor-pointer"
           >
-            <Plus size={13} /> 代理点
+            <Plus size={13} /> Agent 框
           </button>
           <button
             type="button"
@@ -776,7 +755,6 @@ export default function App() {
                 hoveredNodeId !== null && relatedNodeIds.has(node.id);
               const isDimmed = hoveredNodeId !== null && !isRelated;
               const isSelected = selectedNodeId === node.id;
-              const badge = originLabel(node.origin);
 
               if (node.type === 'text') {
                 return (
@@ -816,16 +794,10 @@ export default function App() {
                           <FileText size={14} />
                         </span>
                         <div className="min-w-0">
-                          <div className="text-[12px] font-semibold text-[#E8EDF6]">源点</div>
-                          <div className="text-[10px] text-[#7F8AA0]">基础事实 · tools 可读</div>
+                          <div className="text-[12px] font-semibold text-[#E8EDF6]">文本</div>
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
-                        {badge && (
-                          <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[9px] text-amber-200 whitespace-nowrap">
-                            {badge}
-                          </span>
-                        )}
                         <button
                           type="button"
                           title="删除文本框"
@@ -841,21 +813,17 @@ export default function App() {
                     </div>
                     <div className="p-3.5">
                       <textarea
-                        aria-label="基础事实"
+                        aria-label="文本"
                         value={node.text ?? ''}
                         onChange={(event) =>
                           updateNode(node.id, { text: event.target.value })
                         }
                         rows={5}
-                        placeholder="写下一则基础事实…"
+                        placeholder="写下一则事实…"
                         className="w-full resize-y rounded-xl border border-[#2A3143] bg-[#10141C] px-3 py-2.5 text-[12px] leading-5 text-[#DCE4F1] outline-none placeholder:text-[#596376] focus:border-sky-400/55 focus:ring-2 focus:ring-sky-400/10"
                       />
                       <div className="mt-2.5 flex items-center justify-between text-[10px] text-[#6F7A90]">
                         <span>{node.text?.trim().length ?? 0} 字符</span>
-                        <span className="flex items-center gap-1.5">
-                          <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
-                          事实出口
-                        </span>
                       </div>
                     </div>
                     <span
@@ -866,7 +834,6 @@ export default function App() {
                 );
               }
 
-              const result = agentResults[node.id];
               const isRunning = runningAgentId === node.id;
               return (
                 <div
@@ -905,21 +872,14 @@ export default function App() {
                         <Bot size={15} />
                       </span>
                       <div className="min-w-0">
-                        <div className="text-[12px] font-semibold text-[#E8EDF6]">代理点</div>
-                        <div className="text-[10px] text-[#7F8AA0]">
-                          Agent · 单轮 prompt + tools
-                        </div>
+                        <div className="text-[12px] font-semibold text-[#E8EDF6]">Agent</div>
+                        <div className="text-[10px] text-[#7F8AA0]">pi-runner</div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      {badge && (
-                        <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[9px] text-amber-200 whitespace-nowrap">
-                          {badge}
-                        </span>
-                      )}
                       <button
                         type="button"
-                        title="删除代理点"
+                        title="删除 Agent 框"
                         onClick={(event) => {
                           event.stopPropagation();
                           deleteNode(node.id);
@@ -934,40 +894,35 @@ export default function App() {
                   <div className="p-3.5 space-y-3">
                     <label className="block">
                       <span className="mb-1.5 block text-[10px] uppercase tracking-[0.14em] text-[#7E899F]">
-                        模型
+                        pi-runner 跑法
                       </span>
                       <input
-                        aria-label="模型"
+                        aria-label="pi-runner 跑法"
                         value={node.model ?? ''}
                         onChange={(event) =>
                           updateNode(node.id, { model: event.target.value })
                         }
-                        placeholder="pi-runner/local"
+                        placeholder="pi-runner 跑法（如 pi-runner/local）"
                         className="w-full rounded-xl border border-[#2A3143] bg-[#10141C] px-3 py-2 text-[12px] text-[#DCE4F1] outline-none placeholder:text-[#596376] focus:border-violet-400/55 focus:ring-2 focus:ring-violet-400/10"
                       />
                     </label>
                     <label className="block">
                       <span className="mb-1.5 block text-[10px] uppercase tracking-[0.14em] text-[#7E899F]">
-                        提示词（仅此一轮）
+                        Prompt
                       </span>
                       <textarea
-                        aria-label="提示词"
+                        aria-label="Prompt"
                         value={node.prompt ?? ''}
                         onChange={(event) =>
                           updateNode(node.id, { prompt: event.target.value })
                         }
                         rows={3}
-                        placeholder="只写本轮 prompt，事实交给 tools 召回…"
+                        placeholder="写 prompt…"
                         className="w-full resize-y rounded-xl border border-[#2A3143] bg-[#10141C] px-3 py-2.5 text-[12px] leading-5 text-[#DCE4F1] outline-none placeholder:text-[#596376] focus:border-violet-400/55 focus:ring-2 focus:ring-violet-400/10"
                       />
                     </label>
 
-                    <div className="flex items-center justify-between gap-3 pt-0.5">
-                      <div className="text-[10px] leading-4 text-[#6F7A90]">
-                        只用 prompt 跑一轮
-                        <br />
-                        dBm 由 tool 调用参数指定
-                      </div>
+                    <div className="flex items-center justify-end gap-3 pt-0.5">
                       <button
                         type="button"
                         disabled={isRunning || runningAgentId !== null}
@@ -982,45 +937,9 @@ export default function App() {
                         ) : (
                           <Play size={13} fill="currentColor" />
                         )}
-                        {isRunning ? '运行中…' : '运行一轮'}
+                        {isRunning ? '执行中…' : '执行'}
                       </button>
                     </div>
-
-                    {result && (
-                      <div className="rounded-xl border border-[#2A3143] bg-[#10141C] p-3">
-                        <div className="mb-2 flex items-center justify-between gap-2 text-[10px] text-[#7F8AA0]">
-                          <span className="flex items-center gap-1.5 text-emerald-300">
-                            <Activity size={11} />
-                            最近一轮
-                          </span>
-                          <span className="font-mono-tabular">
-                            {result.dbm} dBm · 召回 {result.facts.length}/{result.recallLimit}
-                          </span>
-                        </div>
-                        <div className="text-[10px] leading-5 text-[#8B96AA]">
-                          结果已写入独立事实框
-                          {result.resultFactId && (
-                            <span className="ml-1 font-mono text-[#A5B4FC]">
-                              {result.resultFactId}
-                            </span>
-                          )}
-                          ，可被其他 agent 作为事实召回。
-                        </div>
-                        <div className="mt-2 flex flex-wrap gap-1.5 text-[9px] text-[#8E99AD]">
-                          <span className="rounded-full border border-[#2A3143] px-2 py-0.5">
-                            tool: recall_facts ×{result.toolCalls.length}
-                          </span>
-                          <span className="rounded-full border border-[#2A3143] px-2 py-0.5">
-                            度数上限 {result.degreeLimit}
-                          </span>
-                          {result.isolatedNodeIds.length > 0 && (
-                            <span className="rounded-full border border-amber-400/35 bg-amber-400/10 px-2 py-0.5 text-amber-200">
-                              自动隔离 {result.isolatedNodeIds.length} 框
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    )}
                   </div>
                   <span
                     className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-violet-300 bg-[#0F1117]"
@@ -1034,7 +953,7 @@ export default function App() {
 
         {/* Bottom-left legend */}
         <div className="pointer-events-none absolute bottom-4 left-4 z-30 max-w-[420px] rounded-xl border border-[#262D3D] bg-[#131720]/90 backdrop-blur px-3.5 py-2.5 text-[10px] leading-5 text-[#8490A6] shadow-xl">
-          <span className="text-[#C7D0E0]">默认隐藏全部潜线</span> · hover 任一框才高亮关联框并显示{' '}
+          <span className="text-[#C7D0E0]">默认隐藏全部连线</span> · hover 任一框才高亮关联框并显示{' '}
           <span className="text-sky-300">text → agent</span> 连线与 dBm。
           <br />
           dBm 由 agent 在 tool 调用里指定并可修改，连线 key = src-dst：0 dBm 最严（召回{' '}

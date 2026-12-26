@@ -110,8 +110,6 @@ test('agent in-degree overflow inserts an isolation relay agent + relay fact', (
       x: 80 * index,
       y: 520,
       text: `待隔离事实 ${index}`,
-      dbm: 0,
-      origin: 'user',
       createdAt: index,
     };
     graph.nodes.push(node);
@@ -156,8 +154,6 @@ test('text out-degree overflow clones a mirror fact source', () => {
       y: 420 + index * 180,
       model: 'pi-runner/local',
       prompt: '测试',
-      dbm: 0,
-      origin: 'user',
       createdAt: index,
     });
     graph.edges.push({
@@ -215,7 +211,8 @@ test('local static fallback mirrors pi-runner single-round semantics', () => {
   const resultNode = graph.nodes.find((node) => node.id === result.resultFactId);
   assert.ok(resultNode);
   assert.equal(resultNode.type, 'text');
-  assert.equal(resultNode.origin, 'result');
+  assert.equal('origin' in resultNode, false);
+  assert.equal('dbm' in resultNode, false);
   assert.equal(resultNode.text, result.answer);
   assert.equal(graph.edges.length, 1);
 });
@@ -225,10 +222,10 @@ test('appendAgentResultFact adds a standalone text fact below the producing agen
   const appended = appendAgentResultFact(graph, {
     agentId: 'agent-seed',
     text: 'agent 的结论：事实结果也是一条事实框',
-    dbm: -20,
   });
   assert.equal(appended.node.type, 'text');
-  assert.equal(appended.node.origin, 'result');
+  assert.equal('origin' in appended.node, false);
+  assert.equal('dbm' in appended.node, false);
   assert.ok(appended.node.y > 150 + 300);
   assert.equal(appended.graph.nodes.length, 3);
   assert.equal(appended.graph.edges.length, 1);

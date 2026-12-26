@@ -5,22 +5,17 @@
 
 export type FieldNodeType = 'text' | 'agent';
 
-export type NodeOrigin = 'seed' | 'user' | 'relay' | 'mirror' | 'result';
-
 export interface FieldNode {
   id: string;
   type: FieldNodeType;
   x: number;
   y: number;
-  /** Text fact (text nodes only) */
+  /** Text content (text nodes only) */
   text?: string;
-  /** Model name (agent nodes only) */
+  /** pi-runner method/model (agent nodes only) */
   model?: string;
   /** Single-round prompt (agent nodes only) */
   prompt?: string;
-  /** Last used tool/degree limit dBm (defaults to -10) */
-  dbm?: number;
-  origin?: NodeOrigin;
   createdAt: number;
 }
 
@@ -142,8 +137,6 @@ export function createInitialGraph(): FieldGraph {
         x: 100,
         y: 190,
         text: seedText,
-        dbm: -10,
-        origin: 'seed',
         createdAt: now,
       },
       {
@@ -153,8 +146,6 @@ export function createInitialGraph(): FieldGraph {
         y: 150,
         model: 'pi-runner/local',
         prompt: seedPrompt,
-        dbm: -10,
-        origin: 'seed',
         createdAt: now + 1,
       },
     ],
@@ -229,7 +220,6 @@ export function rankFacts(
     if (loweredQuery.length >= 2 && raw.toLowerCase().includes(loweredQuery)) {
       score += 8;
     }
-    if (node.origin === 'seed') score += 0.25;
     return {
       id: node.id,
       text: raw,
@@ -345,8 +335,6 @@ export function enforceDegrees(
         y: relayPos.y,
         model: 'relay/isolate',
         prompt: `隔离中继：汇总 ${overflow.length} 条上游事实后交给下游 agent。`,
-        dbm: baseDbm,
-        origin: 'relay',
         createdAt: Date.now(),
       };
       graph.nodes.push(relayAgent);
@@ -370,8 +358,6 @@ export function enforceDegrees(
         text: `隔离中继事实源（汇总 ${overflow.length} 条输入）：\n${sources
           .map((node) => `· ${truncate(node.text ?? '', 78)}`)
           .join('\n')}`,
-        dbm: baseDbm,
-        origin: 'relay',
         createdAt: Date.now() + 1,
       };
       graph.nodes.push(relayText);
@@ -420,8 +406,6 @@ export function enforceDegrees(
         x: mirrorPos.x,
         y: mirrorPos.y,
         text: text.text,
-        dbm: baseDbm,
-        origin: 'mirror',
         createdAt: Date.now(),
       };
       graph.nodes.push(mirror);
@@ -455,8 +439,7 @@ export function recallFacts(
     throw new Error(`Agent not found: ${args.agentId}`);
   }
 
-  agent.dbm = dbm;
-  // Also keep existing edges with a more permissive dbm aligned to this run.
+  // dBm only lives on edges (key = src-dst), never on the agent node.
   const facts = rankFacts(graph, args.query ?? agent.prompt ?? '', info.recallLimit);
   let addedEdges = 0;
   let updatedEdges = 0;
@@ -574,8 +557,6 @@ export function upsertFact(
     x: pos.x,
     y: pos.y,
     text: args.text.trim() || '（空事实）',
-    dbm,
-    origin: 'user',
     createdAt: Date.now(),
   };
   graph.nodes.push(node);
@@ -584,7 +565,6 @@ export function upsertFact(
   if (source && source.type === 'agent') {
     const created = pushEdge(graph, node.id, source.id, dbm);
     if (created) edgeAdded = true;
-    source.dbm = dbm;
   }
   const enforced = enforceDegrees(graph, dbm);
   return {
@@ -596,13 +576,13 @@ export function upsertFact(
 }
 
 /**
- * Agent output is a new fact box: append the answer as a standalone text node
- * (origin 'result', no edge yet) placed below the producing agent. Later agent
- * runs can recall it through tools like any other fact.
+ * Agent output is a new fact box: append the answer as a plain text node
+ * (no special type/origin, no edge yet) placed below the producing agent.
+ * Later agent runs can recall it through tools like any other text.
  */
 export function appendAgentResultFact(
   input: FieldGraph,
-  args: { agentId: string; text: string; dbm?: number }
+  args: { agentId: string; text: string }
 ): { graph: FieldGraph; node: FieldNode } {
   const graph = cloneGraph(input);
   const agent = graph.nodes.find((node) => node.id === args.agentId);
@@ -618,8 +598,6 @@ export function appendAgentResultFact(
     x: pos.x,
     y: pos.y,
     text,
-    dbm: normalizeDbm(args.dbm),
-    origin: 'result',
     createdAt: Date.now(),
   };
   graph.nodes.push(node);
@@ -644,8 +622,6 @@ export function addManualNode(
     type,
     x: pos.x,
     y: pos.y,
-    dbm: -10,
-    origin: 'user',
     createdAt: Date.now(),
     ...(type === 'text'
       ? { text: '在这里填写一条基础事实。' }

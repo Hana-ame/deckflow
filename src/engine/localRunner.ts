@@ -79,11 +79,10 @@ export function runAgentLocally(
     ...lines,
   ].join('\n');
 
-  // Agent output is another fact box (text node with origin=result) on the canvas.
+  // Agent output is another text box on the canvas.
   const withResultFact = appendAgentResultFact(recall.graph, {
     agentId: input.agentId,
     text: answer,
-    dbm: toolDbm,
   });
 
   return {
