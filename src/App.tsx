@@ -350,6 +350,12 @@ export default function App() {
     <main
       ref={mainRef}
       onPointerDown={startPan}
+      onDoubleClick={(event) => {
+        const target = event.target as HTMLElement;
+        if (!target.closest('[data-source-node],button,input,textarea')) {
+          fitView(graphRef.current);
+        }
+      }}
       className="relative h-screen w-screen cursor-grab overflow-hidden bg-[#0b0d12] text-[#e6edf7] active:cursor-grabbing"
     >
       <div
@@ -376,13 +382,6 @@ export default function App() {
             className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
           >
             <Plus size={13} /> Agent
-          </button>
-          <button
-            type="button"
-            onClick={() => fitView(graphRef.current)}
-            className="rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
-          >
-            适应
           </button>
         </div>
       </header>
