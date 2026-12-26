@@ -3,9 +3,11 @@ import test from 'node:test';
 import {
   createInitialGraph,
   dbmInfo,
+  edgeKey,
   enforceDegrees,
   normalizeDbm,
   recallFacts,
+  setEdgeDbm,
   upsertFact,
 } from '../src/engine/sourceField.ts';
 import type { FieldGraph, FieldNode } from '../src/engine/sourceField.ts';
@@ -18,10 +20,33 @@ test('initial graph: one text, one agent, latent edge hidden by default in UI', 
   assert.equal(graph.nodes.filter((node) => node.type === 'agent').length, 1);
   assert.equal(graph.edges.length, 1);
   const edge = graph.edges[0];
+  assert.equal(edge.id, edgeKey(edge.from, edge.to));
+  assert.equal(edge.id, 'text-seed-agent-seed');
   const from = graph.nodes.find((node) => node.id === edge.from);
   const to = graph.nodes.find((node) => node.id === edge.to);
   assert.equal(from?.type, 'text');
   assert.equal(to?.type, 'agent');
+});
+
+test('edge key is src-dst and dBm is mutable via setEdgeDbm', () => {
+  const graph = createInitialGraph();
+  const key = 'text-seed-agent-seed';
+  const first = setEdgeDbm(graph, { key, dbm: -20 });
+  assert.equal(first.key, key);
+  assert.equal(first.previousDbm, -10);
+  assert.equal(first.changed, true);
+  assert.equal(first.graph.edges[0].dbm, -20);
+  assert.equal(first.graph.edges[0].id, key);
+
+  const second = setEdgeDbm(first.graph, {
+    src: 'text-seed',
+    dst: 'agent-seed',
+    dbm: 0,
+  });
+  assert.equal(second.key, key);
+  assert.equal(second.previousDbm, -20);
+  assert.equal(second.graph.edges[0].dbm, 0);
+  assert.throws(() => setEdgeDbm(second.graph, { key: 'no-such-edge', dbm: -10 }), /Edge not found/);
 });
 
 test('dBm mapping: 0 strict, negative widens recall and degree limits', () => {
@@ -173,4 +198,14 @@ test('local static fallback mirrors pi-runner single-round semantics', () => {
   assert.ok(result.facts.length <= result.recallLimit);
   assert.match(result.answer, /test\/local/);
   assert.equal(graph.version, 1);
+
+  // Agent can choose and change tool dBm; the src-dst edge reflects the new value.
+  const changed = runAgentLocally(createInitialGraph(), {
+    agentId: 'agent-seed',
+    model: 'test/local',
+    prompt: '请用 -20 dBm 召回 SourceField 的强度规则。',
+  });
+  assert.equal(changed.result.dbm, -20);
+  assert.equal(changed.result.toolCalls[0].arguments.dbm, -20);
+  assert.equal(changed.graph.edges[0].dbm, -20);
 });

@@ -25,10 +25,12 @@ export interface FieldNode {
 }
 
 export interface FieldEdge {
+  /** Canonical edge key = `${from}-${to}` (src-dst). */
   id: string;
   /** Fact always flows from a text node to an agent node. */
   from: string;
   to: string;
+  /** Mutable connection strength; agents can change it per src-dst edge. */
   dbm: number;
 }
 
@@ -83,6 +85,11 @@ export function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}`;
 }
 
+/** Connection key: src-dst. */
+export function edgeKey(from: string, to: string): string {
+  return `${from}-${to}`;
+}
+
 export function normalizeDbm(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return -10;
@@ -110,7 +117,10 @@ export function cloneGraph(graph: FieldGraph): FieldGraph {
   return {
     version: 1,
     nodes: graph.nodes.map((node) => ({ ...node })),
-    edges: graph.edges.map((edge) => ({ ...edge })),
+    edges: graph.edges.map((edge) => ({
+      ...edge,
+      id: edgeKey(edge.from, edge.to),
+    })),
   };
 }
 
@@ -152,7 +162,7 @@ export function createInitialGraph(): FieldGraph {
     // until one of its endpoint nodes is hovered.
     edges: [
       {
-        id: 'edge-seed',
+        id: edgeKey(textId, agentId),
         from: textId,
         to: agentId,
         dbm: -10,
@@ -275,10 +285,11 @@ function pushEdge(
   if (fromNode.type !== 'text' || toNode.type !== 'agent') return null;
   const existing = graph.edges.find((e) => e.from === from && e.to === to);
   if (existing) {
-    existing.dbm = Math.min(existing.dbm, dbm);
+    existing.id = edgeKey(from, to);
+    existing.dbm = dbm;
     return null;
   }
-  const edge: FieldEdge = { id: makeId('edge'), from, to, dbm };
+  const edge: FieldEdge = { id: edgeKey(from, to), from, to, dbm };
   graph.edges.push(edge);
   return edge;
 }
@@ -454,6 +465,7 @@ export function recallFacts(
       (edge) => edge.from === fact.id && edge.to === agent.id
     );
     if (existing) {
+      existing.id = edgeKey(fact.id, agent.id);
       if (existing.dbm !== dbm) {
         existing.dbm = dbm;
         updatedEdges += 1;
@@ -476,6 +488,62 @@ export function recallFacts(
     updatedEdges,
     graph: enforced.graph,
     isolatedNodeIds: enforced.insertedNodeIds,
+  };
+}
+
+/**
+ * Agent-editable connection strength. Locate one latent edge by its
+ * `src-dst` key (or explicit src/dst) and overwrite its dBm in the graph.
+ */
+export function setEdgeDbm(
+  input: FieldGraph,
+  args: {
+    key?: string;
+    src?: string;
+    dst?: string;
+    from?: string;
+    to?: string;
+    dbm: unknown;
+  }
+): {
+  graph: FieldGraph;
+  key: string;
+  edge: FieldEdge;
+  previousDbm: number;
+  changed: boolean;
+} {
+  if (args.dbm === undefined || args.dbm === null || args.dbm === '') {
+    throw new Error('dbm is required');
+  }
+  const src = args.src ?? args.from;
+  const dst = args.dst ?? args.to;
+  const requestedKey =
+    typeof args.key === 'string' && args.key.trim()
+      ? args.key.trim()
+      : src && dst
+        ? edgeKey(src, dst)
+        : '';
+  if (!requestedKey) {
+    throw new Error('edge key (src-dst) or src + dst is required');
+  }
+
+  const graph = cloneGraph(input);
+  const edge = graph.edges.find(
+    (item) => item.id === requestedKey || edgeKey(item.from, item.to) === requestedKey
+  );
+  if (!edge) {
+    throw new Error(`Edge not found for key: ${requestedKey}`);
+  }
+  const dbm = normalizeDbm(args.dbm);
+  const previousDbm = edge.dbm;
+  edge.id = edgeKey(edge.from, edge.to);
+  edge.dbm = dbm;
+  return {
+    graph,
+    key: edge.id,
+    edge,
+    previousDbm,
+    changed: previousDbm !== dbm,
   };
 }
 

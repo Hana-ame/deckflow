@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   cloneGraph,
   createInitialGraph,
+  edgeKey,
 } from '../src/engine/sourceField.ts';
 import type {
   FieldEdge,
@@ -125,7 +126,8 @@ export class SourceFieldDb {
     }));
 
     const edges: FieldEdge[] = edgeRows.map((row) => ({
-      id: row.id,
+      // Connection key is always src-dst, even for rows written by older builds.
+      id: edgeKey(row.from_node, row.to_node),
       from: row.from_node,
       to: row.to_node,
       dbm: Number(row.dbm),
@@ -166,7 +168,7 @@ export class SourceFieldDb {
          VALUES (?, ?, ?, ?)`
       );
       for (const edge of graph.edges) {
-        insertEdge.run(edge.id, edge.from, edge.to, edge.dbm);
+        insertEdge.run(edgeKey(edge.from, edge.to), edge.from, edge.to, edge.dbm);
       }
 
       this.db

@@ -2,10 +2,26 @@
  * pi-runner function contract: module.exports = { main, testCases }.
  * `main` runs exactly one round using only its prompt plus MCP tool calls.
  * Facts are never concatenated into the prompt by the runner; they arrive
- * only through ctx.mcpCall('recall_facts', ...), and the tool call itself
- * specifies the dBm retrieval strength.
+ * only through ctx.mcpCall('recall_facts', ...), and the agent's tool call
+ * itself specifies (and may change) the dBm retrieval strength.
  */
-const TOOL_DBM = -10;
+const DEFAULT_TOOL_DBM = -10;
+
+function normalizeDbm(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_TOOL_DBM;
+  const clamped = Math.max(-60, Math.min(0, n));
+  return Math.floor(clamped / 10) * 10;
+}
+
+// The agent may choose a different dBm in its tool call; a prompt mentioning
+// e.g. "-20 dBm" or "dBm=-20" selects that strength for this run.
+function resolveToolDbm(prompt) {
+  const text = String(prompt || '');
+  const match =
+    text.match(/(-?\d+)\s*dBm/i) || text.match(/dBm\s*[:=：]?\s*(-?\d+)/i);
+  return match ? normalizeDbm(match[1]) : DEFAULT_TOOL_DBM;
+}
 
 function truncate(text, maxLength) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
@@ -18,11 +34,12 @@ async function main(input, ctx) {
   const model = String((input && input.model) || 'pi-runner/local');
   const prompt = String((input && input.prompt) || '');
 
-  // 调阅强度由 tool 调用自己指定；画布 UI 不传 dBm。
+  const toolDbm = resolveToolDbm(prompt);
+  // 调阅强度由 agent 的 tool 调用指定（可改）；画布 UI 不传 dBm。
   const toolCallArgs = {
     agentId,
     query: prompt,
-    dbm: TOOL_DBM,
+    dbm: toolDbm,
   };
   const recall = await ctx.mcpCall('recall_facts', toolCallArgs);
 
@@ -31,7 +48,7 @@ async function main(input, ctx) {
     ? facts.map((fact, index) => `${index + 1}. ${truncate(fact.text, 140)}`)
     : ['（没有召回到事实）'];
   const answer = [
-    `[${model}] 单轮执行完成 · tool dBm=${TOOL_DBM}（召回上限 ${recall.limit}，度数上限 ${recall.degreeLimit}）`,
+    `[${model}] 单轮执行完成 · tool dBm=${toolDbm}（召回上限 ${recall.limit}，度数上限 ${recall.degreeLimit}）`,
     ...lines,
   ].join('\n');
 
@@ -39,7 +56,7 @@ async function main(input, ctx) {
     agentId,
     model,
     prompt,
-    dbm: TOOL_DBM,
+    dbm: toolDbm,
     singleRound: true,
     answer,
     facts,
@@ -75,6 +92,14 @@ const testCases = [
       agentId: 'agent-seed',
       model: 'pi-runner/local',
       prompt: 'hover 时会发生什么？',
+    },
+  },
+  {
+    name: 'agent changes tool dBm to -20 dBm',
+    input: {
+      agentId: 'agent-seed',
+      model: 'pi-runner/local',
+      prompt: '请用 -20 dBm 召回 SourceField 的强度规则。',
     },
   },
 ];

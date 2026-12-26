@@ -72,7 +72,7 @@ test('MCP initialize and tools/list', async () => {
   const tools = await rpc('tools/list', {}, 2);
   assert.deepEqual(
     tools.result?.tools?.map((tool) => tool.name),
-    ['recall_facts', 'upsert_fact', 'list_connections', 'get_graph']
+    ['recall_facts', 'set_dbm', 'upsert_fact', 'list_connections', 'get_graph']
   );
 });
 
@@ -139,8 +139,9 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   });
   const testData = (await testResponse.json()) as any;
   assert.equal(testData.ok, true);
-  assert.equal(testData.results.length, 2);
+  assert.equal(testData.results.length, 3);
   assert.ok(testData.results.every((item: any) => item.ok));
+  assert.equal(testData.results[2].result.dbm, -20);
 });
 
 test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the tool call', async () => {
@@ -204,4 +205,36 @@ test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the 
   assert.equal(fnData.result.dbm, -10);
   assert.ok(fnData.result.facts.some((fact: any) => fact.id === 'text-shared-db'));
   assert.ok(fnData.graph.nodes.some((node: any) => node.id === 'text-shared-db'));
+});
+
+test('set_dbm lets an agent change a src-dst edge dBm in the shared DB', async () => {
+  const before = await callTool('list_connections', { agentId: 'agent-seed' }, 30);
+  const target = before.connections.find((item: any) => item.to === 'agent-seed');
+  assert.ok(target, 'expected an incoming edge for agent-seed');
+  const key = `${target.from}-${target.to}`;
+  assert.equal(target.key, key);
+  assert.equal(target.id, key);
+
+  const changed = await callTool('set_dbm', { key, dbm: -20 }, 31);
+  assert.equal(changed.key, key);
+  assert.equal(changed.src, target.from);
+  assert.equal(changed.dst, target.to);
+  assert.equal(changed.dbm, -20);
+  assert.equal(changed.changed, true);
+  const changedConnection = changed.connections.find((edge: any) => edge.key === key);
+  assert.equal(changedConnection?.dbm, -20);
+  assert.equal(changedConnection?.id, key);
+
+  // dBm is mutable: the same src-dst key can be changed again via src + dst.
+  const changedAgain = await callTool(
+    'set_dbm',
+    { src: target.from, dst: target.to, dbm: 0 },
+    32
+  );
+  assert.equal(changedAgain.dbm, 0);
+  assert.equal(changedAgain.previousDbm, -20);
+
+  const state = (await (await fetch(`${baseUrl}/api/state`)).json()) as any;
+  const edge = state.graph.edges.find((item: any) => item.id === key);
+  assert.equal(edge?.dbm, 0);
 });

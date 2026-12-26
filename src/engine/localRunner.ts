@@ -25,8 +25,23 @@ export interface LocalAgentRunResult {
   toolCalls: LocalToolCallLog[];
 }
 
-// 调阅强度由 tool 调用自己指定，画布 UI 与 agent input 都不携带 dBm。
-const TOOL_DBM = -10;
+// 调阅强度由 agent 的 tool 调用自己指定（可改），画布 UI 与 agent input 都不携带 dBm。
+const DEFAULT_TOOL_DBM = -10;
+
+function normalizeToolDbm(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return DEFAULT_TOOL_DBM;
+  const clamped = Math.max(-60, Math.min(0, n));
+  return Math.floor(clamped / 10) * 10;
+}
+
+// Static fallback mirrors the pi-runner function: the agent may choose another
+// dBm in its tool call, e.g. prompt mentions "-20 dBm" or "dBm=-20".
+function resolveToolDbm(prompt: string): number {
+  const match =
+    prompt.match(/(-?\d+)\s*dBm/i) || prompt.match(/dBm\s*[:=：]?\s*(-?\d+)/i);
+  return match ? normalizeToolDbm(match[1]) : DEFAULT_TOOL_DBM;
+}
 
 function truncate(text: string, maxLength: number): string {
   const clean = text.replace(/\s+/g, ' ').trim();
@@ -43,22 +58,23 @@ export function runAgentLocally(
 ): { result: LocalAgentRunResult; graph: FieldGraph } {
   const model = input.model?.trim() || 'pi-runner/local';
   const prompt = input.prompt?.trim() || '';
+  const toolDbm = resolveToolDbm(prompt);
   const toolCallArgs = {
     agentId: input.agentId,
     query: prompt,
-    dbm: TOOL_DBM,
+    dbm: toolDbm,
   };
   const recall = recallFacts(graph, {
     agentId: input.agentId,
     query: prompt,
-    dbm: TOOL_DBM,
+    dbm: toolDbm,
   });
   const facts = recall.facts;
   const lines = facts.length
     ? facts.map((fact, index) => `${index + 1}. ${truncate(fact.text, 140)}`)
     : ['（没有召回到事实）'];
   const answer = [
-    `[${model}] 单轮执行完成 · tool dBm=${TOOL_DBM}（召回上限 ${recall.limit}，度数上限 ${recall.degreeLimit}）`,
+    `[${model}] 单轮执行完成 · tool dBm=${toolDbm}（召回上限 ${recall.limit}，度数上限 ${recall.degreeLimit}）`,
     ...lines,
   ].join('\n');
 
@@ -68,7 +84,7 @@ export function runAgentLocally(
       agentId: input.agentId,
       model,
       prompt,
-      dbm: TOOL_DBM,
+      dbm: toolDbm,
       singleRound: true,
       answer,
       facts,

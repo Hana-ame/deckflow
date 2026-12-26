@@ -293,7 +293,8 @@ export default function App() {
   useEffect(() => {
     if (!mcpOpen) return;
     const fallbackTools = [
-      { name: 'recall_facts', description: '按 dBm 为 agent 召回事实并写回潜线' },
+      { name: 'recall_facts', description: '按 dBm 为 agent 召回事实并更新 src-dst 连线' },
+      { name: 'set_dbm', description: '按 src-dst key 修改任意连线的 dBm' },
       { name: 'upsert_fact', description: '新增基础事实文本框' },
       { name: 'list_connections', description: '列出 text → agent 连线' },
       { name: 'get_graph', description: '返回完整图数据' },
@@ -1026,9 +1027,9 @@ export default function App() {
           <span className="text-[#C7D0E0]">默认隐藏全部潜线</span> · hover 任一框才高亮关联框并显示{' '}
           <span className="text-sky-300">text → agent</span> 连线与 dBm。
           <br />
-          dBm 由 tool 调用参数自行指定：0 dBm 最严（召回 {dbmInfo(0).recallLimit} 条 / 度数{' '}
-          {dbmInfo(0).degreeLimit}），-10 dBm 放宽（召回 {dbmInfo(-10).recallLimit} 条 / 度数{' '}
-          {dbmInfo(-10).degreeLimit}）。超度自动插入隔离中继。
+          dBm 由 agent 在 tool 调用里指定并可修改，连线 key = src-dst：0 dBm 最严（召回{' '}
+          {dbmInfo(0).recallLimit} 条 / 度数 {dbmInfo(0).degreeLimit}），-10 dBm 放宽（召回{' '}
+          {dbmInfo(-10).recallLimit} 条 / 度数 {dbmInfo(-10).degreeLimit}）。超度自动插入隔离中继。
         </div>
 
         {/* Hover hint */}
@@ -1051,7 +1052,7 @@ export default function App() {
               <div>
                 <h2 className="text-[14px] font-semibold text-[#F1F5FA]">MCP 与 pi-runner 接口</h2>
                 <p className="mt-0.5 text-[10px] text-[#7E899F]">
-                  画布与 tools 共用同一 SQLite DB · dBm 由 tool 调用参数指定
+                  画布与 tools 共用同一 SQLite DB · dBm 由 agent 的 tool 调用修改 · key = src-dst
                 </p>
               </div>
               <button
@@ -1101,6 +1102,12 @@ export default function App() {
                     </div>
                   ))}
                 </div>
+                <p className="mt-2 text-[10px] leading-4 text-[#7F8AA0]">
+                  连线 key 就是 <span className="font-mono text-sky-300">src-dst</span>（如{' '}
+                  <span className="font-mono">text-seed-agent-seed</span>）；agent 可调用{' '}
+                  <span className="font-mono text-violet-200">set_dbm</span>{' '}
+                  修改任意连线的 dBm，写回同一 DB。
+                </p>
                 <details className="mt-2 rounded-lg border border-[#262E3F] bg-[#10141C]">
                   <summary className="cursor-pointer px-3 py-2 text-[10px] text-[#8C98AE]">
                     查看 MCP tools/call 请求示例

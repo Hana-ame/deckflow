@@ -5,11 +5,13 @@ import path from 'node:path';
 import {
   cloneGraph,
   dbmInfo,
+  edgeKey,
   enforceDegrees,
   graphStats,
   isFieldGraph,
   normalizeDbm,
   recallFacts,
+  setEdgeDbm,
   upsertFact,
 } from '../src/engine/sourceField.ts';
 import type { FieldGraph } from '../src/engine/sourceField.ts';
@@ -35,7 +37,7 @@ const MCP_TOOLS = [
   {
     name: 'recall_facts',
     description:
-      '在画布统一 DB 上按 tool 调用参数 dBm 为 agent 召回基础事实（text → agent）并写回潜线；0 dBm 最严（1 条，度数上限 2），-10/-20 dBm 逐级放宽，超度时自动插入隔离中继框。',
+      `在画布统一 DB 上按 tool 调用参数 dBm 为 agent 召回基础事实（text → agent），并更新对应 src-dst 连线的 dBm；0 dBm 最严（1 条，度数上限 2），-10/-20 dBm 逐级放宽，超度时自动插入隔离中继框。连线 key = \${src}-\${dst}。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -43,11 +45,26 @@ const MCP_TOOLS = [
         query: { type: 'string', description: '召回查询，缺省用 agent 的 prompt' },
         dbm: {
           type: 'number',
-          description: '由 tool 调用自行指定的调阅强度：0、-10、-20、-30…，缺省 -10',
+          description: '由 agent 的 tool 调用自行指定、可随时修改的调阅强度：0、-10、-20、-30…，缺省 -10',
           default: -10,
         },
       },
       required: ['agentId'],
+    },
+  },
+  {
+    name: 'set_dbm',
+    description:
+      'agent 修改一条已有连线的 dBm（会写回画布统一 DB）。连线 key 就是 src-dst（例如 text-seed-agent-seed）；也可用 src + dst 指定。dBm 可反复修改，范围 0 ~ -60，自动按 10 对齐。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: '连线 key = src-dst（src 与 dst 两个节点 id 直接拼接）' },
+        src: { type: 'string', description: '源节点 id（可选，和 dst 一起使用）' },
+        dst: { type: 'string', description: '目标节点 id（可选，和 src 一起使用）' },
+        dbm: { type: 'number', description: '新的 dBm 值：0、-10、-20、-30…' },
+      },
+      required: ['dbm'],
     },
   },
   {
@@ -90,6 +107,7 @@ function listConnections(graph: FieldGraph, agentId?: string) {
       const to = graph.nodes.find((node) => node.id === edge.to);
       return {
         id: edge.id,
+        key: edgeKey(edge.from, edge.to),
         from: edge.from,
         to: edge.to,
         dbm: edge.dbm,
@@ -142,6 +160,37 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
         graph: undefined,
         dbmInfo: dbmInfo(result.dbm),
         connections: listConnections(nextGraph, agentId),
+      };
+    }
+
+    if (name === 'set_dbm') {
+      const current = targetDb.readGraph();
+      const result = setEdgeDbm(current, {
+        key: typeof args.key === 'string' ? args.key : undefined,
+        src:
+          typeof args.src === 'string'
+            ? args.src
+            : typeof args.from === 'string'
+              ? args.from
+              : undefined,
+        dst:
+          typeof args.dst === 'string'
+            ? args.dst
+            : typeof args.to === 'string'
+              ? args.to
+              : undefined,
+        dbm: args.dbm,
+      });
+      targetDb.writeGraph(result.graph);
+      const nextGraph = targetDb.readGraph();
+      return {
+        key: result.key,
+        src: result.edge.from,
+        dst: result.edge.to,
+        dbm: result.edge.dbm,
+        previousDbm: result.previousDbm,
+        changed: result.changed,
+        connections: listConnections(nextGraph),
       };
     }
 
