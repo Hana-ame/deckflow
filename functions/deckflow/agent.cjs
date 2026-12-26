@@ -1,14 +1,15 @@
 /**
  * pi-runner function contract: module.exports = { main, testCases }.
- * `main` runs exactly one round: recall facts through MCP, then run pi once.
+ * `main` runs exactly one round: recall facts through MCP, then run pi through pi-runner.
  * The agent's tool call specifies its own dBm retrieval strength.
  */
-const { spawn } = require('node:child_process');
-const os = require('node:os');
+const crypto = require('node:crypto');
 
 const DEFAULT_TOOL_DBM = -10;
 const DEFAULT_MODEL = 'sensenova/sensenova-6.8-flash-lite';
+const DEFAULT_PI_RUNNER_URL = 'http://127.0.0.1:4000';
 const DEFAULT_TIMEOUT_MS = 120000;
+const ROOM = 'deckflow';
 
 function normalizeDbm(value) {
   const n = Number(value);
@@ -37,12 +38,11 @@ function resolveModelSpec(raw) {
   };
 }
 
-function resolvePiInvocation(args) {
-  const rawBin = String(process.env.DECKFLOW_PI_BIN || 'pi').trim() || 'pi';
-  if (/\.(?:c|m)?js$/i.test(rawBin)) {
-    return { command: process.execPath, args: [rawBin, ...args] };
-  }
-  return { command: rawBin, args };
+function resolvePiRunnerUrl() {
+  return (
+    String(process.env.DECKFLOW_PI_RUNNER_URL || DEFAULT_PI_RUNNER_URL).trim() ||
+    DEFAULT_PI_RUNNER_URL
+  ).replace(/\/+$/, '');
 }
 
 function resolveTimeoutMs() {
@@ -50,118 +50,104 @@ function resolveTimeoutMs() {
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_TIMEOUT_MS;
 }
 
+function piRunnerHeaders() {
+  const headers = { 'Content-Type': 'application/json' };
+  const adminKey = String(process.env.DECKFLOW_PI_RUNNER_ADMIN_KEY || '').trim();
+  if (adminKey) headers['X-Pi-Admin-Key'] = adminKey;
+  return headers;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function truncate(text, maxLength) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   return clean.length > maxLength ? clean.slice(0, maxLength - 1) + '…' : clean;
 }
 
-async function runPiOnce(modelSpec, prompt, systemPrompt) {
-  const args = [
-    '-p',
-    '--no-session',
-    '--no-tools',
-    '--no-mcp',
-    '--no-extensions',
-    '--no-skills',
-    '--no-prompt-templates',
-    '--no-context-files',
-    '--no-approve',
-    '--thinking',
-    'off',
-  ];
-  if (modelSpec.provider) args.push('--provider', modelSpec.provider);
-  args.push(
-    '--model',
-    modelSpec.model,
-    '--append-system-prompt',
-    systemPrompt,
-    '--',
-    prompt
-  );
+async function requestJson(url, options = {}, timeoutMs = 30000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    const text = await response.text();
+    let payload = {};
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = { raw: text };
+      }
+    }
+    if (!response.ok) {
+      const detail =
+        payload && typeof payload === 'object'
+          ? payload.error || payload.message || JSON.stringify(payload)
+          : String(payload);
+      throw new Error(`HTTP ${response.status}: ${String(detail).slice(0, 500)}`);
+    }
+    return payload;
+  } catch (error) {
+    if (error && error.name === 'AbortError') {
+      throw new Error(`request timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-  const invocation = resolvePiInvocation(args);
+async function runThroughPiRunner(modelSpec, message) {
+  const baseUrl = resolvePiRunnerUrl();
   const timeout = resolveTimeoutMs();
+  const nodeId = `run-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+  const sessionUrl = `${baseUrl}/pi/admin/sessions/${ROOM}/${nodeId}`;
+  const headers = piRunnerHeaders();
 
-  return new Promise((resolve, reject) => {
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let timedOut = false;
-    const maxBuffer = 8 * 1024 * 1024;
-
-    const child = spawn(invocation.command, invocation.args, {
-      cwd: os.tmpdir(),
-      env: process.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-    });
-
-    const finish = (error, answer) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (error) reject(error);
-      else resolve(answer);
+  try {
+    const body = {
+      backend: 'pi',
+      toolProfile: 'none',
+      model: modelSpec.model,
+      message,
     };
+    if (modelSpec.provider) body.provider = modelSpec.provider;
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
-    }, timeout);
+    const started = await requestJson(
+      `${sessionUrl}/prompt`,
+      { method: 'POST', headers, body: JSON.stringify(body) },
+      30000
+    );
+    if (started && started.ok === false) {
+      throw new Error(String(started.error || 'pi-runner prompt failed'));
+    }
 
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk;
-      if (stdout.length > maxBuffer) {
-        child.kill('SIGKILL');
-        finish(new Error('pi output exceeded 8MB'));
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      await sleep(150);
+      const state = await requestJson(`${sessionUrl}/state`, { headers }, 15000);
+      if (!state || state.ok === false) continue;
+      if (state.status === 'idle' && Number(state.turnCount) >= 1) {
+        const answer = String(state.outputText || '').trim();
+        if (!answer) {
+          throw new Error(
+            `pi-runner finished without output (lastStopReason=${state.lastStopReason || 'none'})`
+          );
+        }
+        return { answer, baseUrl, room: ROOM, nodeId };
       }
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr = (stderr + chunk).slice(-8192);
-    });
-    child.on('error', (error) => {
-      if (error && error.code === 'ENOENT') {
-        finish(
-          new Error(
-            'pi CLI not found; install @earendil-works/pi-coding-agent or set DECKFLOW_PI_BIN'
-          )
-        );
-        return;
-      }
-      finish(
-        new Error(
-          `pi execution failed (model=${modelSpec.spec}): ${String(error.message || error)}`
-        )
-      );
-    });
-    child.on('close', (code, signal) => {
-      if (timedOut) {
-        finish(
-          new Error(
-            `pi execution timed out after ${timeout}ms (model=${modelSpec.spec})`
-          )
-        );
-        return;
-      }
-      if (code !== 0) {
-        const detail = (stderr || stdout).trim().slice(0, 800);
-        finish(
-          new Error(
-            `pi execution failed (model=${modelSpec.spec}, code=${code}, signal=${signal || 'none'}): ${detail || 'no output'}`
-          )
-        );
-        return;
-      }
-      const answer = stdout.trim();
-      if (!answer) {
-        finish(new Error('pi returned an empty answer'));
-        return;
-      }
-      finish(null, answer);
-    });
-  });
+    }
+    throw new Error(
+      `pi-runner timed out after ${timeout}ms (model=${modelSpec.spec}, session=${ROOM}/${nodeId})`
+    );
+  } finally {
+    await requestJson(
+      `${sessionUrl}/reset`,
+      { method: 'POST', headers, body: JSON.stringify({ clearHistory: true }) },
+      10000
+    ).catch(() => {});
+  }
 }
 
 async function main(input, ctx) {
@@ -181,14 +167,17 @@ async function main(input, ctx) {
           `${index + 1}. [${fact.type}] ${truncate(fact.text, 140)}`
       )
     : ['（没有召回到卡片）'];
-  const systemPrompt = [
+  const message = [
     '你是 DeckFlow 画布上的单轮 Agent。',
     `本轮已通过 MCP recall_facts 召回事实（dBm=${toolDbm}，召回上限 ${recall.limit}）：`,
     ...lines,
-    '只根据用户 Prompt 和以上事实作答，不要调用工具。',
+    '只根据用户 Prompt 和以上事实作答。不要调用工具，只输出最终答案。',
+    '',
+    '用户 Prompt：',
+    prompt,
   ].join('\n');
 
-  const answer = await runPiOnce(modelSpec, prompt, systemPrompt);
+  const run = await runThroughPiRunner(modelSpec, message);
 
   return {
     agentId,
@@ -196,7 +185,17 @@ async function main(input, ctx) {
     prompt,
     dbm: toolDbm,
     singleRound: true,
-    answer,
+    runner: 'pi-runner',
+    piRunner: {
+      baseUrl: run.baseUrl,
+      room: run.room,
+      nodeId: run.nodeId,
+      backend: 'pi',
+      provider: modelSpec.provider,
+      model: modelSpec.model,
+      toolProfile: 'none',
+    },
+    answer: run.answer,
     facts,
     recallLimit: recall.limit,
     toolCalls: [

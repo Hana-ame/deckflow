@@ -1,20 +1,82 @@
 import assert from 'node:assert/strict';
-import path from 'node:path';
+import http from 'node:http';
 import test, { after, before } from 'node:test';
 import type { Server } from 'node:http';
 import { createDeckFlowApp } from '../server/deckflowServer.ts';
 
 let app: ReturnType<typeof createDeckFlowApp>;
 let server: Server;
+let mockPiRunner: Server;
 let baseUrl = '';
-let previousPiBin: string | undefined;
+let previousPiRunnerUrl: string | undefined;
+let lastPromptBody: Record<string, any> = {};
+const pollCounts = new Map<string, number>();
+const resetSessions: string[] = [];
 
 before(async () => {
-  previousPiBin = process.env.DECKFLOW_PI_BIN;
-  process.env.DECKFLOW_PI_BIN = path.resolve(
-    process.cwd(),
-    'tests/fixtures/fake-pi.cjs'
-  );
+  mockPiRunner = http.createServer((req, res) => {
+    const send = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const match = url.pathname.match(
+      /^\/pi\/admin\/sessions\/([^/]+)\/([^/]+)\/(prompt|state|reset)$/
+    );
+    if (!match) {
+      send(404, { ok: false, error: 'Not found' });
+      return;
+    }
+    const [, room, nodeId, action] = match;
+    const key = `${room}/${nodeId}`;
+    if (action === 'prompt' && req.method === 'POST') {
+      let raw = '';
+      req.on('data', (chunk) => {
+        raw += chunk;
+      });
+      req.on('end', () => {
+        lastPromptBody = JSON.parse(raw || '{}');
+        pollCounts.set(key, 0);
+        send(200, {
+          ok: true,
+          status: 'running',
+          response: { success: true, data: { disposition: 'started' } },
+        });
+      });
+      return;
+    }
+    if (action === 'state' && req.method === 'GET') {
+      const count = (pollCounts.get(key) || 0) + 1;
+      pollCounts.set(key, count);
+      const done = count >= 2;
+      send(200, {
+        ok: true,
+        status: done ? 'idle' : 'running',
+        turnCount: done ? 1 : 0,
+        outputText: done
+          ? `fake pi-runner answer model=${lastPromptBody.provider}/${lastPromptBody.model}`
+          : '',
+        lastStopReason: '',
+        state: { isStreaming: !done },
+      });
+      return;
+    }
+    if (action === 'reset' && req.method === 'POST') {
+      resetSessions.push(key);
+      send(200, { ok: true });
+      return;
+    }
+    send(405, { ok: false, error: 'Method not allowed' });
+  });
+  await new Promise<void>((resolve) => {
+    mockPiRunner.listen(0, '127.0.0.1', () => resolve());
+  });
+  const mockAddress = mockPiRunner.address();
+  assert.ok(mockAddress && typeof mockAddress === 'object');
+  previousPiRunnerUrl = process.env.DECKFLOW_PI_RUNNER_URL;
+  process.env.DECKFLOW_PI_RUNNER_URL = `http://127.0.0.1:${mockAddress.port}`;
+  process.env.DECKFLOW_PI_TIMEOUT_MS = '5000';
+
   app = createDeckFlowApp({ dbPath: ':memory:' });
   await new Promise<void>((resolve) => {
     server = app.listen(0, '127.0.0.1', () => resolve());
@@ -25,10 +87,14 @@ before(async () => {
 });
 
 after(async () => {
-  if (previousPiBin === undefined) delete process.env.DECKFLOW_PI_BIN;
-  else process.env.DECKFLOW_PI_BIN = previousPiBin;
+  if (previousPiRunnerUrl === undefined) delete process.env.DECKFLOW_PI_RUNNER_URL;
+  else process.env.DECKFLOW_PI_RUNNER_URL = previousPiRunnerUrl;
+  delete process.env.DECKFLOW_PI_TIMEOUT_MS;
   await new Promise<void>((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
+  });
+  await new Promise<void>((resolve, reject) => {
+    mockPiRunner.close((error) => (error ? reject(error) : resolve()));
   });
   (app.locals.db as { close: () => void }).close();
 });
@@ -191,10 +257,18 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(data.ok, true);
   assert.equal(data.result.singleRound, true);
   assert.equal(data.result.model, 'sensenova/sensenova-6.8-flash-lite');
+  assert.equal(data.result.runner, 'pi-runner');
   assert.match(
     data.result.answer,
-    /^fake-pi model=sensenova\/sensenova-6\.8-flash-lite facts=3 prompt=DeckFlow 的强度规则是什么？$/
+    /^fake pi-runner answer model=sensenova\/sensenova-6\.8-flash-lite$/
   );
+  assert.equal(lastPromptBody.backend, 'pi');
+  assert.equal(lastPromptBody.provider, 'sensenova');
+  assert.equal(lastPromptBody.model, 'sensenova-6.8-flash-lite');
+  assert.equal(lastPromptBody.toolProfile, 'none');
+  assert.match(lastPromptBody.message, /事实写在这里/);
+  assert.match(lastPromptBody.message, /DeckFlow 的强度规则是什么？/);
+  assert.ok(resetSessions.length >= 1);
   assert.equal(data.result.dbm, -10);
   assert.equal(data.result.toolCalls.length, 1);
   assert.equal(data.result.toolCalls[0].tool, 'recall_facts');

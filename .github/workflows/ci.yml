@@ -48,13 +48,15 @@ jobs:
           test -n "$(ls dist/assets/*.css 2>/dev/null)"
           echo "✓ dist/index.html + JS/CSS artifacts present"
 
-      - name: Production server smoke (dist + /mcp + /fn)
+      - name: Production server smoke (dist + /mcp + /fn via pi-runner)
         env:
-          DECKFLOW_PI_BIN: ${{ github.workspace }}/tests/fixtures/fake-pi.cjs
+          DECKFLOW_PI_RUNNER_URL: http://127.0.0.1:4100
         run: |
+          node tests/fixtures/fake-pi-runner.cjs 4100 > /tmp/fake-pi-runner.log 2>&1 &
+          MOCK_PID=$!
           npm start > /tmp/deckflow-server.log 2>&1 &
           SERVER_PID=$!
-          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          trap 'kill $SERVER_PID $MOCK_PID 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do
             if curl -sf http://127.0.0.1:3000/health > /tmp/deckflow-health.json; then
               break
@@ -71,4 +73,5 @@ jobs:
           curl -sf http://127.0.0.1:3000/fn/deckflow/agent \
             -H 'Content-Type: application/json' \
             -d '{"input":{"agentId":"agent-seed","model":"sensenova/sensenova-6.8-flash-lite","prompt":"DeckFlow 强度规则"}}' \
-            | grep -q '"singleRound":true'
+            | tee /tmp/deckflow-fn.json | grep -q '"singleRound":true'
+          grep -q '"runner":"pi-runner"' /tmp/deckflow-fn.json
