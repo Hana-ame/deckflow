@@ -212,7 +212,7 @@ export default function App() {
     try {
       const input = {
         agentId: agent.id,
-        model: agent.model?.trim() || 'pi-runner/local',
+        model: agent.model?.trim() || 'sensenova/sensenova-6.8-flash-lite',
         prompt: agent.prompt.trim(),
       };
 
@@ -378,8 +378,8 @@ export default function App() {
                 aria-label="文本"
                 value={node.text ?? ''}
                 onChange={(event) => updateNode(node.id, { text: event.target.value })}
-                rows={4}
-                placeholder="事实…"
+                rows={2}
+                placeholder="路径 + 标题…"
                 className="block w-full resize-none bg-transparent px-3 py-2.5 text-[13px] leading-5 text-white/85 outline-none placeholder:text-white/25"
               />
               <span

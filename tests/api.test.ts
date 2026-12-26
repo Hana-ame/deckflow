@@ -10,6 +10,7 @@ let mockPiRunner: Server;
 let baseUrl = '';
 let previousPiRunnerUrl: string | undefined;
 let lastPromptBody: Record<string, any> = {};
+let nextToolDbms = [-20];
 const pollCounts = new Map<string, number>();
 const resetSessions: string[] = [];
 
@@ -34,9 +35,32 @@ before(async () => {
       req.on('data', (chunk) => {
         raw += chunk;
       });
-      req.on('end', () => {
+      req.on('end', async () => {
         lastPromptBody = JSON.parse(raw || '{}');
         pollCounts.set(key, 0);
+        const agentMatch = /agentId=([A-Za-z0-9_-]+)/.exec(
+          String(lastPromptBody.message || '')
+        );
+        if (
+          agentMatch &&
+          !String(lastPromptBody.workdir || '').includes('deckflow-agent-test')
+        ) {
+          for (const dbm of nextToolDbms) {
+            await fetch(`${baseUrl}/mcp`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                jsonrpc: '2.0',
+                id: Date.now(),
+                method: 'tools/call',
+                params: {
+                  name: 'recall_facts',
+                  arguments: { agentId: agentMatch[1], dbm },
+                },
+              }),
+            });
+          }
+        }
         send(200, {
           ok: true,
           status: 'running',
@@ -241,6 +265,7 @@ test('MCP set_dbm modifies an existing [src, dst] edge and persists it', async (
 });
 
 test('pi-runner compatible /fn endpoint runs one round and exposes testCases', async () => {
+  nextToolDbms = [-10, -20];
   const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -265,18 +290,30 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(lastPromptBody.backend, 'pi');
   assert.equal(lastPromptBody.provider, 'sensenova');
   assert.equal(lastPromptBody.model, 'sensenova-6.8-flash-lite');
-  assert.equal(lastPromptBody.toolProfile, 'none');
-  assert.match(lastPromptBody.message, /事实写在这里/);
+  assert.equal(lastPromptBody.toolProfile, 'full');
+  assert.match(String(lastPromptBody.workdir), /agent-workspaces/);
+  assert.match(lastPromptBody.message, /agentId=agent-seed/);
+  assert.match(lastPromptBody.message, /mcp__deckflow__recall_facts/);
   assert.match(lastPromptBody.message, /DeckFlow 的强度规则是什么？/);
   assert.ok(resetSessions.length >= 1);
-  assert.equal(data.result.dbm, -10);
-  assert.equal(data.result.toolCalls.length, 1);
+  assert.equal(data.result.dbm, -20);
+  assert.equal(data.result.toolCalls.length, 2);
   assert.equal(data.result.toolCalls[0].tool, 'recall_facts');
   assert.deepEqual(data.result.toolCalls[0].arguments, {
     agentId: 'agent-seed',
     dbm: -10,
   });
+  assert.deepEqual(data.result.toolCalls[1].arguments, {
+    agentId: 'agent-seed',
+    dbm: -20,
+  });
   assert.ok(data.result.facts.length <= data.result.recallLimit);
+  const afterRunGraph = await getGraph();
+  const recalledEdges = afterRunGraph.edges.filter(
+    (edge: any) => edge.key[1] === 'agent-seed' && data.result.facts.includes(edge.key[0])
+  );
+  assert.ok(recalledEdges.length > 0);
+  assert.ok(recalledEdges.every((edge: any) => edge.dbm === -20));
 
   const testResponse = await fetch(`${baseUrl}/fn/deckflow/agent/test`, {
     method: 'POST',
@@ -287,7 +324,8 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(testData.ok, true);
   assert.equal(testData.results.length, 3);
   assert.ok(testData.results.every((item: any) => item.ok));
-  assert.equal(testData.results[2].result.dbm, -20);
+  assert.equal(testData.results[2].result.dbm, null);
+  nextToolDbms = [-20];
 });
 
 test('canvas /api/sync and MCP recall share one SQLite DB', async () => {

@@ -80,7 +80,7 @@ export function parseEdgeKey(value: unknown): EdgeKey | null {
 export function normalizeDbm(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return -10;
-  const clamped = Math.max(-60, Math.min(0, n));
+  const clamped = Math.max(-200, Math.min(0, n));
   return Math.floor(clamped / 10) * 10;
 }
 

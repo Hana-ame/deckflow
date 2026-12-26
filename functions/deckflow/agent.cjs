@@ -1,29 +1,18 @@
 /**
  * pi-runner function contract: module.exports = { main, testCases }.
- * `main` runs exactly one round: recall facts through MCP, then run pi through pi-runner.
- * The agent's tool call specifies its own dBm retrieval strength.
+ * `main` runs exactly one round through the local pi-runner. The pi agent gets
+ * DeckFlow MCP tools from the shared DB and decides its own recall_facts dBm.
+ * The dBm of the final recall call that produced the conclusion is authoritative.
  */
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
-const DEFAULT_TOOL_DBM = -10;
 const DEFAULT_MODEL = 'sensenova/sensenova-6.8-flash-lite';
 const DEFAULT_PI_RUNNER_URL = 'http://127.0.0.1:4000';
 const DEFAULT_TIMEOUT_MS = 120000;
 const ROOM = 'deckflow';
-
-function normalizeDbm(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return DEFAULT_TOOL_DBM;
-  const clamped = Math.max(-60, Math.min(0, n));
-  return Math.floor(clamped / 10) * 10;
-}
-
-function resolveToolDbm(prompt) {
-  const text = String(prompt || '');
-  const match =
-    text.match(/(-?\d+)\s*dBm/i) || text.match(/dBm\s*[:=：]?\s*(-?\d+)/i);
-  return match ? normalizeDbm(match[1]) : DEFAULT_TOOL_DBM;
-}
 
 function resolveModelSpec(raw) {
   const spec = String(raw || '').trim() || DEFAULT_MODEL;
@@ -61,11 +50,6 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function truncate(text, maxLength) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim();
-  return clean.length > maxLength ? clean.slice(0, maxLength - 1) + '…' : clean;
-}
-
 async function requestJson(url, options = {}, timeoutMs = 30000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -98,17 +82,62 @@ async function requestJson(url, options = {}, timeoutMs = 30000) {
   }
 }
 
-async function runThroughPiRunner(modelSpec, message) {
-  const baseUrl = resolvePiRunnerUrl();
+function prepareWorkspace({ nodeId, baseUrl, isolated }) {
+  const root = isolated
+    ? path.join(os.tmpdir(), 'deckflow-agent-test')
+    : process.env.DECKFLOW_AGENT_WORKSPACE_ROOT ||
+      path.join(process.cwd(), 'data', 'agent-workspaces');
+  const workspaceDir = path.join(root, nodeId);
+  const piDir = path.join(workspaceDir, '.pi');
+  fs.mkdirSync(piDir, { recursive: true });
+  const mcpUrl = `${String(baseUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '')}/mcp`;
+  fs.writeFileSync(
+    path.join(piDir, 'mcp.json'),
+    `${JSON.stringify(
+      {
+        mcpServers: {
+          deckflow: {
+            url: mcpUrl,
+            exposure: 'direct',
+            description:
+              'DeckFlow shared canvas MCP tools: recall_facts(agentId, dbm) and set_dbm(key, dbm).',
+          },
+        },
+      },
+      null,
+      2
+    )}\n`,
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(piDir, 'settings.json'),
+    `${JSON.stringify(
+      {
+        defaultTools: ['mcp__deckflow__recall_facts', 'mcp__deckflow__set_dbm'],
+      },
+      null,
+      2
+    )}\n`,
+    'utf8'
+  );
+  return workspaceDir;
+}
+
+async function runThroughPiRunner({ modelSpec, message, baseUrl, isolated }) {
+  const runnerUrl = resolvePiRunnerUrl();
   const timeout = resolveTimeoutMs();
   const nodeId = `run-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
-  const sessionUrl = `${baseUrl}/pi/admin/sessions/${ROOM}/${nodeId}`;
+  const sessionUrl = `${runnerUrl}/pi/admin/sessions/${ROOM}/${nodeId}`;
   const headers = piRunnerHeaders();
+  const workspaceDir = prepareWorkspace({ nodeId, baseUrl, isolated });
 
   try {
     const body = {
       backend: 'pi',
-      toolProfile: 'none',
+      // Unrestricted here so MCP tools stay available; the workspace's
+      // .pi/settings.json restricts defaultTools to the two DeckFlow MCP tools.
+      toolProfile: 'full',
+      workdir: workspaceDir,
       model: modelSpec.model,
       message,
     };
@@ -135,7 +164,7 @@ async function runThroughPiRunner(modelSpec, message) {
             `pi-runner finished without output (lastStopReason=${state.lastStopReason || 'none'})`
           );
         }
-        return { answer, baseUrl, room: ROOM, nodeId };
+        return { answer, baseUrl: runnerUrl, room: ROOM, nodeId, workspaceDir };
       }
     }
     throw new Error(
@@ -147,6 +176,9 @@ async function runThroughPiRunner(modelSpec, message) {
       { method: 'POST', headers, body: JSON.stringify({ clearHistory: true }) },
       10000
     ).catch(() => {});
+    if (!isolated) {
+      fs.rmSync(workspaceDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -156,34 +188,35 @@ async function main(input, ctx) {
   const modelSpec = resolveModelSpec(input && input.model);
   const prompt = String((input && input.prompt) || '');
 
-  const toolDbm = resolveToolDbm(prompt);
-  const toolCallArgs = { agentId, dbm: toolDbm };
-  const recall = await ctx.mcpCall('recall_facts', toolCallArgs);
-
-  const facts = Array.isArray(recall.facts) ? recall.facts : [];
-  const lines = facts.length
-    ? facts.map(
-        (fact, index) =>
-          `${index + 1}. [${fact.type}] ${truncate(fact.text, 140)}`
-      )
-    : ['（没有召回到卡片）'];
   const message = [
-    '你是 DeckFlow 画布上的单轮 Agent。',
-    `本轮已通过 MCP recall_facts 召回事实（dBm=${toolDbm}，召回上限 ${recall.limit}）：`,
-    ...lines,
-    '只根据用户 Prompt 和以上事实作答。不要调用工具，只输出最终答案。',
+    `你是 DeckFlow 画布上的单轮 Agent（agentId=${agentId}）。`,
+    '需要事实时调用 mcp__deckflow__recall_facts 工具，参数为 { agentId, dbm }（dbm 取 0 ~ -200 的 10 的倍数）。',
+    'dBm 由你自己决定，可以多次调整后再次召回；以最终得出结论所用的 dBm 为准。',
+    '不要调用其他工具。只输出最终答案。',
     '',
     '用户 Prompt：',
     prompt,
   ].join('\n');
 
-  const run = await runThroughPiRunner(modelSpec, message);
+  const run = await runThroughPiRunner({
+    modelSpec,
+    message,
+    baseUrl: ctx && ctx.baseUrl,
+    isolated: Boolean(ctx && ctx.isolated),
+  });
+
+  const runState =
+    ctx && typeof ctx.getAgentRunState === 'function'
+      ? ctx.getAgentRunState(agentId)
+      : { dbm: null, calls: [] };
+  const dbm = runState.dbm === null || runState.dbm === undefined ? null : Number(runState.dbm);
+  const calls = Array.isArray(runState.calls) ? runState.calls : [];
 
   return {
     agentId,
     model: modelSpec.spec,
     prompt,
-    dbm: toolDbm,
+    dbm,
     singleRound: true,
     runner: 'pi-runner',
     piRunner: {
@@ -193,24 +226,22 @@ async function main(input, ctx) {
       backend: 'pi',
       provider: modelSpec.provider,
       model: modelSpec.model,
-      toolProfile: 'none',
+      toolProfile: 'full',
     },
     answer: run.answer,
-    facts,
-    recallLimit: recall.limit,
-    toolCalls: [
-      {
-        tool: 'recall_facts',
-        arguments: toolCallArgs,
-        returned: facts.length,
-      },
-    ],
+    facts: calls.length ? calls[calls.length - 1].factIds : [],
+    recallLimit: dbm === null ? null : 1 + 2 * Math.floor(-dbm / 10),
+    toolCalls: calls.map((call) => ({
+      tool: 'recall_facts',
+      arguments: { agentId, dbm: call.dbm },
+      returned: call.factIds.length,
+    })),
   };
 }
 
 const testCases = [
   {
-    name: 'single round with tool-specified dBm',
+    name: 'single round via DeckFlow MCP tool',
     input: {
       agentId: 'agent-seed',
       model: DEFAULT_MODEL,

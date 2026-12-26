@@ -7,8 +7,8 @@
 
 ## 规则
 
-- **text 卡片**：最简文本框，只存一段文本。
-- **agent 卡片**：模型（`provider/model`，默认 `sensenova/sensenova-6.8-flash-lite`）+ Prompt + 执行按钮。执行只跑一轮：先通过 MCP `recall_facts` 按 dBm 调取卡片，再通过本机 pi-runner 的 `pi` 后端（`backend=pi`、`toolProfile=none`、provider/model 来自卡片）跑一次，轮询 pi-runner 会话拿到答案后追加为一条普通 text 卡片。
+- **text 卡片**：最简文本框，只存一段文本；用来整理知识库时只写 `知识 path + 标题`（短文本）。
+- **agent 卡片**：模型（`provider/model`，默认 `sensenova/sensenova-6.8-flash-lite`）+ Prompt + 执行按钮。执行只跑一轮：通过本机 pi-runner 的 `pi` 后端（`backend=pi`、provider/model 来自卡片）运行，pi 只拿到 DeckFlow 的两个 MCP 工具 `recall_facts` / `set_dbm`，由 agent 自己决定 dBm 并调取事实（可多次调整）；**以最终得出结论所用的 dBm 为准**，同一轮触及的连线统一写为该 dBm；答案最后追加为一条普通 text 卡片。
 - **画布**：拖卡片移动；拖空白无限平移；滚轮缩放。hover 卡片时高亮相关卡片并显示连线与 dBm。
 - **连线 key**：二元数组 `[src, dst]`（如 `["text-seed", "agent-seed"]`）；来源可以是 text 或 agent 卡片，目标是 agent 卡片。
 - **统一 DB**：画布、MCP、pi-runner 对接入口共用一个 SQLite 文件（默认 `data/deckflow.db`，`DECKFLOW_DB_PATH` 可覆盖；测试用 `:memory:`）。
@@ -20,9 +20,9 @@ JSON-RPC 2.0：`POST /mcp`，只提供两个工具：
 
 - `recall_facts`：`{ "agentId": "agent-seed", "dbm": -10 }`
   - 按指定 agent + dBm 调取画布上的其他 text/agent 卡片。
-  - dBm 同时写入这些卡片到该 agent 的连线：0 dBm 召回 1 张，-10 召回 3 张，-20 召回 5 张…（每低 10 dBm 多 2 张，范围 0 ~ -60）。
+  - dBm 同时写入这些卡片到该 agent 的连线：0 dBm 召回 1 张，-10 召回 3 张，-20 召回 5 张…（每低 10 dBm 多 2 张，范围 0 ~ -200）。
 - `set_dbm`：`{ "key": ["text-seed", "agent-seed"], "dbm": -20 }`
-  - 修改一条已有连线的 dBm，写回统一 DB；dBm 范围 0 ~ -60，按 10 对齐。
+  - 修改一条已有连线的 dBm，写回统一 DB；dBm 范围 0 ~ -200，按 10 对齐。
 
 ```bash
 curl -s http://127.0.0.1:3000/mcp \
@@ -30,7 +30,7 @@ curl -s http://127.0.0.1:3000/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_dbm","arguments":{"key":["text-seed","agent-seed"],"dbm":-20}}}'
 ```
 
-pi-runner 对接：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/deckflow/agent/test` 在独立内存 DB 上跑 `testCases`。执行时调用 pi-runner 的 `POST /pi/admin/sessions/deckflow/<runId>/prompt`（`backend=pi`、`toolProfile=none`、`provider`/`model` 来自卡片），轮询 `/state` 取 `outputText`，最后 `/reset` 清场。默认 pi-runner 地址 `http://127.0.0.1:4000`，可用 `DECKFLOW_PI_RUNNER_URL` / `DECKFLOW_PI_RUNNER_ADMIN_KEY` / `DECKFLOW_PI_TIMEOUT_MS` 覆盖；测试与 CI 使用 `tests/fixtures/fake-pi-runner.cjs` 桩。
+pi-runner 对接：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/deckflow/agent/test` 在独立内存 DB 上跑 `testCases`。执行时每次创建临时 workspace（默认 `data/agent-workspaces/<runId>`，可用 `DECKFLOW_AGENT_WORKSPACE_ROOT` 覆盖），写入 `.pi/mcp.json`（DeckFlow `/mcp`，`exposure: direct`）与 `.pi/settings.json`（`defaultTools` 只留两个 DeckFlow MCP 工具），再调用 pi-runner 的 `POST /pi/admin/sessions/deckflow/<runId>/prompt`（`backend=pi`、`toolProfile=full` 让 MCP 工具可用、`workdir` 指向该临时目录、`provider`/`model` 来自卡片），轮询 `/state` 取 `outputText`，最后 `/reset` 清场并删除临时目录。默认 pi-runner 地址 `http://127.0.0.1:4000`，可用 `DECKFLOW_PI_RUNNER_URL` / `DECKFLOW_PI_RUNNER_ADMIN_KEY` / `DECKFLOW_PI_TIMEOUT_MS` 覆盖；测试与 CI 使用 `tests/fixtures/fake-pi-runner.cjs` 桩。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |

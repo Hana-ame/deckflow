@@ -30,11 +30,27 @@ export interface DeckFlowAppOptions {
   dbPath?: string;
 }
 
+interface AgentRecallCall {
+  dbm: number;
+  factIds: string[];
+}
+
+interface AgentRunState {
+  dbm: number | null;
+  factIds: Set<string>;
+  calls: AgentRecallCall[];
+}
+
+interface ContextOptions {
+  baseUrl?: string;
+  isolated?: boolean;
+}
+
 const MCP_TOOLS = [
   {
     name: 'recall_facts',
     description:
-      '按指定 agent + dBm 调取画布上的其他 text/agent 卡，并把这些卡到该 agent 的连线 dBm 写成该值；0 dBm 召回 1 张，-10 召回 3 张，-20 召回 5 张…',
+      '按指定 agent + dBm 调取画布上的其他 text/agent 卡，并把这些卡到该 agent 的连线 dBm 写成该值；0 dBm 召回 1 张，-10 召回 3 张，-20 召回 5 张…（范围 0 ~ -200）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -50,7 +66,7 @@ const MCP_TOOLS = [
   {
     name: 'set_dbm',
     description:
-      '修改画布上一条已有连线的 dBm（写回统一 DB）；key 是二元数组 [src, dst]。dBm 可反复修改，范围 0 ~ -60，自动按 10 对齐。',
+      '修改画布上一条已有连线的 dBm（写回统一 DB）；key 是二元数组 [src, dst]。dBm 可反复修改，范围 0 ~ -200，自动按 10 对齐。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -81,6 +97,10 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   app.locals.db = db;
   app.locals.dbPath = options.dbPath ?? process.env.DECKFLOW_DB_PATH ?? 'data/deckflow.db';
 
+  // Per-agent run state shared by the canvas MCP endpoint and the /fn wrapper.
+  // This is how the last recall_facts dBm used to reach the conclusion becomes authoritative.
+  const activeAgentRuns = new Map<string, AgentRunState>();
+
   function syncGraph(next: unknown): FieldGraph {
     if (!isFieldGraph(next)) {
       throw new Error('Invalid FieldGraph payload');
@@ -106,6 +126,15 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         dbm: normalizeDbm(args.dbm),
       });
       targetDb.writeGraph(result.graph);
+
+      const activeRun = activeAgentRuns.get(agentId);
+      if (activeRun) {
+        const factIds = result.facts.map((fact) => fact.id);
+        activeRun.dbm = result.dbm;
+        activeRun.calls.push({ dbm: result.dbm, factIds });
+        for (const factId of factIds) activeRun.factIds.add(factId);
+      }
+
       return { ...result, graph: undefined };
     }
 
@@ -126,10 +155,56 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     throw new Error(`Unknown MCP tool: ${name}`);
   }
 
-  function createContext(targetDb: DeckFlowDb) {
+  function createContext(targetDb: DeckFlowDb, contextOptions: ContextOptions = {}) {
+    const snapshot = (agentId: string) => {
+      const run = activeAgentRuns.get(agentId);
+      if (!run) return { dbm: null, calls: [] as AgentRecallCall[] };
+      return {
+        dbm: run.dbm,
+        calls: run.calls.map((call) => ({
+          dbm: call.dbm,
+          factIds: [...call.factIds],
+        })),
+      };
+    };
+
     return {
+      baseUrl: contextOptions.baseUrl ?? `http://127.0.0.1:${process.env.PORT || 3000}`,
+      isolated: Boolean(contextOptions.isolated),
       mcpCall: async (toolName: string, args?: Record<string, unknown>) =>
         callTool(targetDb, toolName, args ?? {}),
+      beginAgentRun: (agentId: string) => {
+        activeAgentRuns.set(agentId, { dbm: null, factIds: new Set(), calls: [] });
+      },
+      getAgentRunState: (agentId: string) => snapshot(agentId),
+      finalizeAgentRun: (agentId: string) => {
+        const run = activeAgentRuns.get(agentId);
+        activeAgentRuns.delete(agentId);
+        if (!run) return { dbm: null, calls: [] as AgentRecallCall[] };
+        if (run.dbm !== null) {
+          // The final conclusion dBm applies to every edge touched during this run.
+          const graph = targetDb.readGraph();
+          let changed = false;
+          for (const edge of graph.edges) {
+            if (
+              edge.key[1] === agentId &&
+              run.factIds.has(edge.key[0]) &&
+              edge.dbm !== run.dbm
+            ) {
+              edge.dbm = run.dbm;
+              changed = true;
+            }
+          }
+          if (changed) targetDb.writeGraph(graph);
+        }
+        return {
+          dbm: run.dbm,
+          calls: run.calls.map((call) => ({
+            dbm: call.dbm,
+            factIds: [...call.factIds],
+          })),
+        };
+      },
     };
   }
 
@@ -263,11 +338,32 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         throw new Error('Function must export { main, testCases } (pi-runner contract)');
       }
 
-      const result = await fnModule.main(input, createContext(db));
+      const baseUrl = `${req.protocol}://${req.get('host')}`;
+      const inputAgentId = typeof input.agentId === 'string' ? input.agentId : '';
+      const ctx = createContext(db, { baseUrl });
+      if (inputAgentId) ctx.beginAgentRun(inputAgentId);
+      let finalized: { dbm: number | null; calls: AgentRecallCall[] } | null = null;
+      let result: unknown;
+      try {
+        result = await fnModule.main(input, ctx);
+      } finally {
+        finalized = inputAgentId ? ctx.finalizeAgentRun(inputAgentId) : null;
+      }
       const resultRecord =
         result && typeof result === 'object'
           ? (result as Record<string, unknown>)
           : {};
+      if (finalized) {
+        resultRecord.dbm = finalized.dbm;
+        resultRecord.toolCalls = finalized.calls.map((call) => ({
+          tool: 'recall_facts',
+          arguments: {
+            agentId: typeof resultRecord.agentId === 'string' ? resultRecord.agentId : inputAgentId,
+            dbm: call.dbm,
+          },
+          returned: call.factIds.length,
+        }));
+      }
       const answer = typeof resultRecord.answer === 'string' ? resultRecord.answer : '';
       const producingAgentId =
         typeof resultRecord.agentId === 'string'
@@ -309,13 +405,20 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       for (const testCase of fnModule.testCases) {
         // testCases use isolated in-memory DBs so they never mutate the canvas DB.
         const testDb = new DeckFlowDb(':memory:');
+        const testAgentId =
+          testCase.input && typeof testCase.input.agentId === 'string'
+            ? testCase.input.agentId
+            : '';
+        const testCtx = createContext(testDb, {
+          baseUrl: `${req.protocol}://${req.get('host')}`,
+          isolated: true,
+        });
+        if (testAgentId) testCtx.beginAgentRun(testAgentId);
         try {
-          const result = await fnModule.main(
-            testCase.input ?? {},
-            createContext(testDb)
-          );
+          const result = await fnModule.main(testCase.input ?? {}, testCtx);
           results.push({ name: testCase.name ?? 'unnamed', ok: true, result });
         } finally {
+          if (testAgentId) testCtx.finalizeAgentRun(testAgentId);
           testDb.close();
         }
       }
