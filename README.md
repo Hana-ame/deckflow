@@ -2,13 +2,13 @@
 
 极简事实画布，只保留两类卡片、平移缩放与两个 MCP 工具。
 
-- 在线演示（静态页本地回退）：<https://hana-ame.github.io/deckflow/>
-- 本机完整服务（含 MCP / pi-runner）：`npm run dev` → <http://127.0.0.1:3000/>
+- 在线演示（静态页）：<https://hana-ame.github.io/deckflow/>
+- 本机完整服务（含 MCP / pi）：`npm run build && npm start` → <http://127.0.0.1:3000/>
 
 ## 规则
 
 - **text 卡片**：最简文本框，只存一段文本。
-- **agent 卡片**：pi-runner 跑法 + Prompt + 执行按钮。执行只跑一轮，通过 MCP `recall_facts` 按 dBm 调取卡片，跑完的答案追加为一条普通 text 卡片。
+- **agent 卡片**：模型（`provider/model`，默认 `sensenova/sensenova-6.8-flash-lite`）+ Prompt + 执行按钮。执行只跑一轮：先通过 MCP `recall_facts` 按 dBm 调取卡片，再把召回事实作为上下文调用 pi CLI 一次（无工具 / 无会话），跑完的答案追加为一条普通 text 卡片。
 - **画布**：拖卡片移动；拖空白无限平移；滚轮缩放。hover 卡片时高亮相关卡片并显示连线与 dBm。
 - **连线 key**：二元数组 `[src, dst]`（如 `["text-seed", "agent-seed"]`）；来源可以是 text 或 agent 卡片，目标是 agent 卡片。
 - **统一 DB**：画布、MCP、pi-runner 函数共用一个 SQLite 文件（默认 `data/deckflow.db`，`DECKFLOW_DB_PATH` 可覆盖；测试用 `:memory:`）。
@@ -30,7 +30,7 @@ curl -s http://127.0.0.1:3000/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_dbm","arguments":{"key":["text-seed","agent-seed"],"dbm":-20}}}'
 ```
 
-pi-runner 兼容：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/deckflow/agent/test` 在独立内存 DB 上跑 `testCases`。
+pi-runner 兼容：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/deckflow/agent/test` 在独立内存 DB 上跑 `testCases`。当前模型通过本机 pi CLI 执行，需要 `pi` 在 PATH 中（或设置 `DECKFLOW_PI_BIN` / `DECKFLOW_PI_TIMEOUT_MS`）；测试与 CI 使用 `tests/fixtures/fake-pi.cjs` 桩。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -45,7 +45,8 @@ pi-runner 兼容：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/
 
 ```bash
 npm install
-npm run dev       # http://127.0.0.1:3000
+npm run dev       # 开发模式 http://127.0.0.1:3000
+npm run build && npm start   # 本地生产部署 http://127.0.0.1:3000
 npm run lint      # tsc --noEmit
 npm test          # node:test + tsx
 npm run build     # vite build

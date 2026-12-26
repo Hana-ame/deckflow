@@ -425,10 +425,10 @@ export default function App() {
             </div>
             <div className="space-y-2 p-3">
               <input
-                aria-label="pi-runner 跑法"
+                aria-label="模型"
                 value={node.model ?? ''}
                 onChange={(event) => updateNode(node.id, { model: event.target.value })}
-                placeholder="pi-runner 跑法"
+                placeholder="provider/model"
                 className="w-full rounded-md border border-white/10 bg-black/20 px-2.5 py-1.5 text-xs text-white/85 outline-none placeholder:text-white/25 focus:border-violet-400/60"
               />
               <textarea

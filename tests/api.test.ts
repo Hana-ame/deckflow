@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test, { after, before } from 'node:test';
 import type { Server } from 'node:http';
 import { createDeckFlowApp } from '../server/deckflowServer.ts';
@@ -6,8 +7,14 @@ import { createDeckFlowApp } from '../server/deckflowServer.ts';
 let app: ReturnType<typeof createDeckFlowApp>;
 let server: Server;
 let baseUrl = '';
+let previousPiBin: string | undefined;
 
 before(async () => {
+  previousPiBin = process.env.DECKFLOW_PI_BIN;
+  process.env.DECKFLOW_PI_BIN = path.resolve(
+    process.cwd(),
+    'tests/fixtures/fake-pi.cjs'
+  );
   app = createDeckFlowApp({ dbPath: ':memory:' });
   await new Promise<void>((resolve) => {
     server = app.listen(0, '127.0.0.1', () => resolve());
@@ -18,6 +25,8 @@ before(async () => {
 });
 
 after(async () => {
+  if (previousPiBin === undefined) delete process.env.DECKFLOW_PI_BIN;
+  else process.env.DECKFLOW_PI_BIN = previousPiBin;
   await new Promise<void>((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
@@ -98,7 +107,7 @@ test('MCP recall_facts uses agent + dBm to recall other text/agent cards', async
       type: 'agent',
       x: 520,
       y: 520,
-      model: 'pi-runner/local',
+      model: 'sensenova/sensenova-6.8-flash-lite',
       prompt: '测试召回 agent 卡片 强度规则',
       createdAt: 10,
     },
@@ -172,7 +181,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
     body: JSON.stringify({
       input: {
         agentId: 'agent-seed',
-        model: 'pi-runner/local',
+        model: 'sensenova/sensenova-6.8-flash-lite',
         prompt: 'DeckFlow 的强度规则是什么？',
       },
     }),
@@ -181,6 +190,11 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(response.status, 200);
   assert.equal(data.ok, true);
   assert.equal(data.result.singleRound, true);
+  assert.equal(data.result.model, 'sensenova/sensenova-6.8-flash-lite');
+  assert.match(
+    data.result.answer,
+    /^fake-pi model=sensenova\/sensenova-6\.8-flash-lite facts=3 prompt=DeckFlow 的强度规则是什么？$/
+  );
   assert.equal(data.result.dbm, -10);
   assert.equal(data.result.toolCalls.length, 1);
   assert.equal(data.result.toolCalls[0].tool, 'recall_facts');
@@ -210,7 +224,7 @@ test('canvas /api/sync and MCP recall share one SQLite DB', async () => {
       type: 'agent',
       x: 520,
       y: 780,
-      model: 'pi-runner/local',
+      model: 'sensenova/sensenova-6.8-flash-lite',
       prompt: '唯一暗号 alpha-9271',
       createdAt: 20,
     },

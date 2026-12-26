@@ -49,6 +49,8 @@ jobs:
           echo "✓ dist/index.html + JS/CSS artifacts present"
 
       - name: Production server smoke (dist + /mcp + /fn)
+        env:
+          DECKFLOW_PI_BIN: ${{ github.workspace }}/tests/fixtures/fake-pi.cjs
         run: |
           npm start > /tmp/deckflow-server.log 2>&1 &
           SERVER_PID=$!
@@ -68,5 +70,5 @@ jobs:
             | grep -q 'recall_facts'
           curl -sf http://127.0.0.1:3000/fn/deckflow/agent \
             -H 'Content-Type: application/json' \
-            -d '{"input":{"agentId":"agent-seed","model":"pi-runner/local","prompt":"DeckFlow 强度规则"}}' \
+            -d '{"input":{"agentId":"agent-seed","model":"sensenova/sensenova-6.8-flash-lite","prompt":"DeckFlow 强度规则"}}' \
             | grep -q '"singleRound":true'

@@ -122,7 +122,7 @@ export function createInitialGraph(): FieldGraph {
         type: 'agent',
         x: 470,
         y: 120,
-        model: 'pi-runner/local',
+        model: 'sensenova/sensenova-6.8-flash-lite',
         prompt: '通过 tools 召回事实，简要说明这个画布。',
         createdAt: now + 1,
       },
@@ -391,7 +391,7 @@ export function addManualNode(
     createdAt: Date.now(),
     ...(type === 'text'
       ? { text: '写一条事实…' }
-      : { model: 'pi-runner/local', prompt: '通过 tools 召回事实并回答。' }),
+      : { model: 'sensenova/sensenova-6.8-flash-lite', prompt: '通过 tools 召回事实并回答。' }),
   };
   graph.nodes.push(node);
   return { graph, node };
