@@ -205,6 +205,13 @@ test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the 
   assert.equal(fnData.result.dbm, -10);
   assert.ok(fnData.result.facts.some((fact: any) => fact.id === 'text-shared-db'));
   assert.ok(fnData.graph.nodes.some((node: any) => node.id === 'text-shared-db'));
+  assert.ok(fnData.result.resultFactId);
+  const resultFact = fnData.graph.nodes.find(
+    (node: any) => node.id === fnData.result.resultFactId
+  );
+  assert.equal(resultFact?.type, 'text');
+  assert.equal(resultFact?.origin, 'result');
+  assert.equal(resultFact?.text, fnData.result.answer);
 });
 
 test('set_dbm lets an agent change a src-dst edge dBm in the shared DB', async () => {

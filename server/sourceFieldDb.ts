@@ -34,7 +34,13 @@ interface EdgeRow {
 }
 
 function asOrigin(value: string | null): NodeOrigin | undefined {
-  if (value === 'seed' || value === 'user' || value === 'relay' || value === 'mirror') {
+  if (
+    value === 'seed' ||
+    value === 'user' ||
+    value === 'relay' ||
+    value === 'mirror' ||
+    value === 'result'
+  ) {
     return value;
   }
   return undefined;

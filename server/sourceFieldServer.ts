@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
+  appendAgentResultFact,
   cloneGraph,
   dbmInfo,
   edgeKey,
@@ -386,14 +387,35 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
       }
 
       const result = await fnModule.main(input, createContext(db));
+      const resultRecord =
+        result && typeof result === 'object'
+          ? (result as Record<string, unknown>)
+          : {};
+      const answer = typeof resultRecord.answer === 'string' ? resultRecord.answer : '';
+      const producingAgentId =
+        typeof resultRecord.agentId === 'string'
+          ? resultRecord.agentId
+          : typeof input.agentId === 'string'
+            ? input.agentId
+            : '';
+      // Agent output becomes a new fact box (text node, origin=result) in the shared DB.
+      if (answer.trim() && producingAgentId) {
+        const appended = appendAgentResultFact(db.readGraph(), {
+          agentId: producingAgentId,
+          text: answer,
+          dbm: typeof resultRecord.dbm === 'number' ? resultRecord.dbm : undefined,
+        });
+        db.writeGraph(appended.graph);
+        resultRecord.resultFactId = appended.node.id;
+      }
       lastRun = {
         input,
-        result,
+        result: resultRecord,
         at: Date.now(),
         function: `${folder}/${name}`,
       };
       const graph = db.readGraph();
-      res.json({ ok: true, result, graph, stats: graphStats(graph) });
+      res.json({ ok: true, result: resultRecord, graph, stats: graphStats(graph) });
     } catch (error) {
       res.status(500).json({ ok: false, error: String(error) });
     }

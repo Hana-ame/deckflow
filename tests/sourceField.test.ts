@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  appendAgentResultFact,
   createInitialGraph,
   dbmInfo,
   edgeKey,
@@ -208,4 +209,27 @@ test('local static fallback mirrors pi-runner single-round semantics', () => {
   assert.equal(changed.result.dbm, -20);
   assert.equal(changed.result.toolCalls[0].arguments.dbm, -20);
   assert.equal(changed.graph.edges[0].dbm, -20);
+
+  // Agent output is a separate fact box; later agents can recall it as text.
+  assert.equal(graph.nodes.length, 3);
+  const resultNode = graph.nodes.find((node) => node.id === result.resultFactId);
+  assert.ok(resultNode);
+  assert.equal(resultNode.type, 'text');
+  assert.equal(resultNode.origin, 'result');
+  assert.equal(resultNode.text, result.answer);
+  assert.equal(graph.edges.length, 1);
+});
+
+test('appendAgentResultFact adds a standalone text fact below the producing agent', () => {
+  const graph = createInitialGraph();
+  const appended = appendAgentResultFact(graph, {
+    agentId: 'agent-seed',
+    text: 'agent 的结论：事实结果也是一条事实框',
+    dbm: -20,
+  });
+  assert.equal(appended.node.type, 'text');
+  assert.equal(appended.node.origin, 'result');
+  assert.ok(appended.node.y > 150 + 300);
+  assert.equal(appended.graph.nodes.length, 3);
+  assert.equal(appended.graph.edges.length, 1);
 });

@@ -63,6 +63,7 @@ interface AgentRunResult {
   degreeLimit: number;
   isolatedNodeIds: string[];
   toolCalls: ToolCallLog[];
+  resultFactId?: string;
 }
 
 interface ToastState {
@@ -96,6 +97,7 @@ function dbmColor(dbm: number): string {
 function originLabel(origin?: FieldNode['origin']): string | null {
   if (origin === 'relay') return '自动隔离中继';
   if (origin === 'mirror') return '自动复制事实源';
+  if (origin === 'result') return 'agent 结果';
   return null;
 }
 
@@ -471,7 +473,9 @@ export default function App() {
         showToast(
           `${apiResponded ? '单轮运行完成' : '静态页本地回退'} · tool dBm=${result.dbm} · 召回 ${
             result.facts?.length ?? 0
-          } 条` + (isolated > 0 ? ` · 自动插入 ${isolated} 个隔离框` : '')
+          } 条` +
+            (result.resultFactId ? ' · 结果已写入新事实框' : '') +
+            (isolated > 0 ? ` · 自动插入 ${isolated} 个隔离框` : '')
         );
       } catch (error) {
         showToast(`运行失败：${String(error)}`, 'error');
@@ -993,9 +997,15 @@ export default function App() {
                             {result.dbm} dBm · 召回 {result.facts.length}/{result.recallLimit}
                           </span>
                         </div>
-                        <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-sans text-[11px] leading-5 text-[#CBD5E5]">
-                          {result.answer}
-                        </pre>
+                        <div className="text-[10px] leading-5 text-[#8B96AA]">
+                          结果已写入独立事实框
+                          {result.resultFactId && (
+                            <span className="ml-1 font-mono text-[#A5B4FC]">
+                              {result.resultFactId}
+                            </span>
+                          )}
+                          ，可被其他 agent 作为事实召回。
+                        </div>
                         <div className="mt-2 flex flex-wrap gap-1.5 text-[9px] text-[#8E99AD]">
                           <span className="rounded-full border border-[#2A3143] px-2 py-0.5">
                             tool: recall_facts ×{result.toolCalls.length}

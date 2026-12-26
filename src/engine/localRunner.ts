@@ -1,4 +1,4 @@
-import { recallFacts } from './sourceField';
+import { appendAgentResultFact, recallFacts } from './sourceField';
 import type { FieldGraph, RecalledFact } from './sourceField';
 
 export interface LocalToolCallLog {
@@ -23,6 +23,7 @@ export interface LocalAgentRunResult {
   degreeLimit: number;
   isolatedNodeIds: string[];
   toolCalls: LocalToolCallLog[];
+  resultFactId: string;
 }
 
 // 调阅强度由 agent 的 tool 调用自己指定（可改），画布 UI 与 agent input 都不携带 dBm。
@@ -78,8 +79,15 @@ export function runAgentLocally(
     ...lines,
   ].join('\n');
 
+  // Agent output is another fact box (text node with origin=result) on the canvas.
+  const withResultFact = appendAgentResultFact(recall.graph, {
+    agentId: input.agentId,
+    text: answer,
+    dbm: toolDbm,
+  });
+
   return {
-    graph: recall.graph,
+    graph: withResultFact.graph,
     result: {
       agentId: input.agentId,
       model,
@@ -102,6 +110,7 @@ export function runAgentLocally(
           isolatedNodeIds: recall.isolatedNodeIds,
         },
       ],
+      resultFactId: withResultFact.node.id,
     },
   };
 }

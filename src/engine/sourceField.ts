@@ -5,7 +5,7 @@
 
 export type FieldNodeType = 'text' | 'agent';
 
-export type NodeOrigin = 'seed' | 'user' | 'relay' | 'mirror';
+export type NodeOrigin = 'seed' | 'user' | 'relay' | 'mirror' | 'result';
 
 export interface FieldNode {
   id: string;
@@ -593,6 +593,37 @@ export function upsertFact(
     edgeAdded,
     isolatedNodeIds: enforced.insertedNodeIds,
   };
+}
+
+/**
+ * Agent output is a new fact box: append the answer as a standalone text node
+ * (origin 'result', no edge yet) placed below the producing agent. Later agent
+ * runs can recall it through tools like any other fact.
+ */
+export function appendAgentResultFact(
+  input: FieldGraph,
+  args: { agentId: string; text: string; dbm?: number }
+): { graph: FieldGraph; node: FieldNode } {
+  const graph = cloneGraph(input);
+  const agent = graph.nodes.find((node) => node.id === args.agentId);
+  const text = String(args.text ?? '').trim() || '（空结果）';
+  const pos = findFreePosition(
+    graph,
+    agent?.x ?? 610,
+    (agent?.y ?? 150) + 440
+  );
+  const node: FieldNode = {
+    id: makeId('text-result'),
+    type: 'text',
+    x: pos.x,
+    y: pos.y,
+    text,
+    dbm: normalizeDbm(args.dbm),
+    origin: 'result',
+    createdAt: Date.now(),
+  };
+  graph.nodes.push(node);
+  return { graph, node };
 }
 
 export function addManualNode(
