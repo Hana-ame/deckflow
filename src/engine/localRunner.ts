@@ -5,10 +5,6 @@ export interface LocalToolCallLog {
   tool: string;
   arguments: Record<string, unknown>;
   returned: number;
-  limit: number;
-  addedEdges: number;
-  updatedEdges: number;
-  isolatedNodeIds: string[];
 }
 
 export interface LocalAgentRunResult {
@@ -20,8 +16,6 @@ export interface LocalAgentRunResult {
   answer: string;
   facts: RecalledFact[];
   recallLimit: number;
-  degreeLimit: number;
-  isolatedNodeIds: string[];
   toolCalls: LocalToolCallLog[];
   resultFactId: string;
 }
@@ -36,8 +30,6 @@ function normalizeToolDbm(value: unknown): number {
   return Math.floor(clamped / 10) * 10;
 }
 
-// Static fallback mirrors the pi-runner function: the agent may choose another
-// dBm in its tool call, e.g. prompt mentions "-20 dBm" or "dBm=-20".
 function resolveToolDbm(prompt: string): number {
   const match =
     prompt.match(/(-?\d+)\s*dBm/i) || prompt.match(/dBm\s*[:=：]?\s*(-?\d+)/i);
@@ -51,7 +43,7 @@ function truncate(text: string, maxLength: number): string {
 
 /**
  * Static-hosting fallback (e.g. GitHub Pages) mirroring functions/deckflow/agent.cjs.
- * It also runs exactly one round and recalls facts only through recallFacts().
+ * It also runs exactly one round and recalls cards only through recallFacts().
  */
 export function runAgentLocally(
   graph: FieldGraph,
@@ -60,22 +52,20 @@ export function runAgentLocally(
   const model = input.model?.trim() || 'pi-runner/local';
   const prompt = input.prompt?.trim() || '';
   const toolDbm = resolveToolDbm(prompt);
-  const toolCallArgs = {
-    agentId: input.agentId,
-    query: prompt,
-    dbm: toolDbm,
-  };
+  const toolCallArgs = { agentId: input.agentId, dbm: toolDbm };
   const recall = recallFacts(graph, {
     agentId: input.agentId,
-    query: prompt,
     dbm: toolDbm,
   });
   const facts = recall.facts;
   const lines = facts.length
-    ? facts.map((fact, index) => `${index + 1}. ${truncate(fact.text, 140)}`)
-    : ['（没有召回到事实）'];
+    ? facts.map(
+        (fact, index) =>
+          `${index + 1}. [${fact.type}] ${truncate(fact.text, 140)}`
+      )
+    : ['（没有召回到卡片）'];
   const answer = [
-    `[${model}] 单轮执行完成 · tool dBm=${toolDbm}（召回上限 ${recall.limit}，度数上限 ${recall.degreeLimit}）`,
+    `[${model}] 单轮执行完成 · tool dBm=${toolDbm}（召回上限 ${recall.limit}）`,
     ...lines,
   ].join('\n');
 
@@ -96,17 +86,11 @@ export function runAgentLocally(
       answer,
       facts,
       recallLimit: recall.limit,
-      degreeLimit: recall.degreeLimit,
-      isolatedNodeIds: recall.isolatedNodeIds,
       toolCalls: [
         {
           tool: 'recall_facts',
           arguments: toolCallArgs,
           returned: facts.length,
-          limit: recall.limit,
-          addedEdges: recall.addedEdges,
-          updatedEdges: recall.updatedEdges,
-          isolatedNodeIds: recall.isolatedNodeIds,
         },
       ],
       resultFactId: withResultFact.node.id,

@@ -5,14 +5,11 @@ import path from 'node:path';
 import {
   appendAgentResultFact,
   cloneGraph,
-  dbmInfo,
-  edgeKey,
   graphStats,
   isFieldGraph,
   normalizeDbm,
   recallFacts,
   setEdgeDbm,
-  upsertFact,
 } from '../src/engine/deckflow.ts';
 import type { FieldGraph } from '../src/engine/deckflow.ts';
 import { DeckFlowDb } from './deckflowDb.ts';
@@ -37,25 +34,23 @@ const MCP_TOOLS = [
   {
     name: 'recall_facts',
     description:
-      `在画布统一 DB 上按 tool 调用参数 dBm 为 agent 召回基础事实（text → agent），并更新对应连线的 dBm；0 dBm 最严（1 条，度数上限 2），-10/-20 dBm 逐级放宽，超度时自动插入隔离中继框。连线 key = [src, dst]。`,
+      '按指定 agent + dBm 调取画布上的其他 text/agent 卡，并把这些卡到该 agent 的连线 dBm 写成该值；0 dBm 召回 1 张，-10 召回 3 张，-20 召回 5 张…',
     inputSchema: {
       type: 'object',
       properties: {
         agentId: { type: 'string', description: '目标 agent 节点 id' },
-        query: { type: 'string', description: '召回查询，缺省用 agent 的 prompt' },
         dbm: {
           type: 'number',
-          description: '由 agent 的 tool 调用自行指定、可随时修改的调阅强度：0、-10、-20、-30…，缺省 -10',
-          default: -10,
+          description: '调阅强度 dBm：0、-10、-20、-30…',
         },
       },
-      required: ['agentId'],
+      required: ['agentId', 'dbm'],
     },
   },
   {
     name: 'set_dbm',
     description:
-      'agent 修改一条已有连线的 dBm（会写回画布统一 DB）。连线 key 是二元数组 [src, dst]（例如 ["text-seed", "agent-seed"]）；也可用 src + dst 指定。dBm 可反复修改，范围 0 ~ -60，自动按 10 对齐。',
+      '修改画布上一条已有连线的 dBm（写回统一 DB）；key 是二元数组 [src, dst]。dBm 可反复修改，范围 0 ~ -60，自动按 10 对齐。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -66,61 +61,12 @@ const MCP_TOOLS = [
           maxItems: 2,
           description: '连线 key = [src, dst]（两个节点 id 的二元数组）',
         },
-        src: { type: 'string', description: '源节点 id（可选，和 dst 一起使用）' },
-        dst: { type: 'string', description: '目标节点 id（可选，和 src 一起使用）' },
         dbm: { type: 'number', description: '新的 dBm 值：0、-10、-20、-30…' },
       },
-      required: ['dbm'],
+      required: ['key', 'dbm'],
     },
-  },
-  {
-    name: 'upsert_fact',
-    description:
-      '在画布统一 DB 中新增基础事实文本框；可指定 sourceAgentId 和 dBm 直接连到某个 agent，并执行出入度控制。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        text: { type: 'string', description: '基础事实正文' },
-        sourceAgentId: { type: 'string', description: '可选：来源 agent id' },
-        dbm: { type: 'number', description: '由 tool 调用指定的 dBm', default: -10 },
-      },
-      required: ['text'],
-    },
-  },
-  {
-    name: 'list_connections',
-    description:
-      '从画布统一 DB 读取事实流向（text → agent）与连线强度 dBm；不传递 agentId 则列出全部。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        agentId: { type: 'string', description: '可选：只看该 agent 的入边' },
-      },
-    },
-  },
-  {
-    name: 'get_graph',
-    description: '从画布统一 DB 返回当前 DeckFlow 完整图数据（nodes 与 edges）。',
-    inputSchema: { type: 'object', properties: {} },
   },
 ];
-
-function listConnections(graph: FieldGraph, agentId?: string) {
-  return graph.edges
-    .filter((edge) => !agentId || edge.key[1] === agentId)
-    .map((edge) => {
-      const from = graph.nodes.find((node) => node.id === edge.key[0]);
-      const to = graph.nodes.find((node) => node.id === edge.key[1]);
-      return {
-        key: edgeKey(edge.key[0], edge.key[1]),
-        from: edge.key[0],
-        to: edge.key[1],
-        dbm: edge.dbm,
-        sourceText: (from?.text ?? '').slice(0, 120),
-        targetModel: to?.model ?? '',
-      };
-    });
-}
 
 export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   const app = express();
@@ -150,81 +96,31 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   ) {
     if (name === 'recall_facts') {
       const agentId = String(args.agentId ?? '');
+      if (!agentId) throw new Error('agentId is required');
+      if (args.dbm === undefined || args.dbm === null || args.dbm === '') {
+        throw new Error('dbm is required');
+      }
       const current = targetDb.readGraph();
       const result = recallFacts(current, {
         agentId,
-        query: typeof args.query === 'string' ? args.query : undefined,
-        dbm: normalizeDbm(args.dbm),
-      });
-      targetDb.writeGraph(result.graph);
-      const nextGraph = targetDb.readGraph();
-      return {
-        ...result,
-        graph: undefined,
-        dbmInfo: dbmInfo(result.dbm),
-        connections: listConnections(nextGraph, agentId),
-      };
-    }
-
-    if (name === 'set_dbm') {
-      const current = targetDb.readGraph();
-      const result = setEdgeDbm(current, {
-        key: args.key,
-        src:
-          typeof args.src === 'string'
-            ? args.src
-            : typeof args.from === 'string'
-              ? args.from
-              : undefined,
-        dst:
-          typeof args.dst === 'string'
-            ? args.dst
-            : typeof args.to === 'string'
-              ? args.to
-              : undefined,
-        dbm: args.dbm,
-      });
-      targetDb.writeGraph(result.graph);
-      const nextGraph = targetDb.readGraph();
-      return {
-        key: result.key,
-        src: result.key[0],
-        dst: result.key[1],
-        dbm: result.edge.dbm,
-        previousDbm: result.previousDbm,
-        changed: result.changed,
-        connections: listConnections(nextGraph),
-      };
-    }
-
-    if (name === 'upsert_fact') {
-      const text = String(args.text ?? '');
-      if (!text.trim()) throw new Error('text is required');
-      const current = targetDb.readGraph();
-      const result = upsertFact(current, {
-        text,
-        sourceAgentId:
-          typeof args.sourceAgentId === 'string' ? args.sourceAgentId : undefined,
         dbm: normalizeDbm(args.dbm),
       });
       targetDb.writeGraph(result.graph);
       return { ...result, graph: undefined };
     }
 
-    if (name === 'list_connections') {
+    if (name === 'set_dbm') {
       const current = targetDb.readGraph();
+      const result = setEdgeDbm(current, {
+        key: args.key,
+        dbm: args.dbm,
+      });
+      targetDb.writeGraph(result.graph);
       return {
-        connections: listConnections(
-          current,
-          typeof args.agentId === 'string' ? args.agentId : undefined
-        ),
-        count: current.edges.length,
+        key: result.key,
+        dbm: result.edge.dbm,
+        changed: result.changed,
       };
-    }
-
-    if (name === 'get_graph') {
-      const current = targetDb.readGraph();
-      return { graph: cloneGraph(current), stats: graphStats(current) };
     }
 
     throw new Error(`Unknown MCP tool: ${name}`);
@@ -234,7 +130,6 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     return {
       mcpCall: async (toolName: string, args?: Record<string, unknown>) =>
         callTool(targetDb, toolName, args ?? {}),
-      dbmInfo,
     };
   }
 
@@ -250,24 +145,6 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     } catch (error) {
       res.status(400).json({ ok: false, error: String(error) });
     }
-  });
-
-  app.get('/api/mcp/tools', (_req, res) => {
-    res.json({
-      ok: true,
-      endpoint: '/mcp',
-      protocol: 'MCP JSON-RPC 2.0 over HTTP POST',
-      database: 'shared canvas SQLite DB',
-      tools: MCP_TOOLS,
-    });
-  });
-
-  app.get('/api/functions', (_req, res) => {
-    res.json({
-      ok: true,
-      endpoint: '/fn/:folder/:name',
-      functions: [{ folder: 'deckflow', name: 'agent', path: '/fn/deckflow/agent' }],
-    });
   });
 
   // Minimal Streamable-HTTP style MCP endpoint. Accepts one JSON-RPC message per POST.
@@ -305,7 +182,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'deckflow', version: '0.2.0' },
           instructions:
-            'DeckFlow fact canvas backed by one shared SQLite DB. Each tool call specifies its own dBm (0 strict, -10/-20 wider). Canvas and tools read/write the same DB. Fact edges only flow text → agent.',
+            'DeckFlow canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + dbm to recall other text/agent cards and set their edge dBm) and set_dbm (change an existing [src, dst] edge dBm).',
         },
       });
       return;

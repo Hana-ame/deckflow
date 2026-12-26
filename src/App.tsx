@@ -8,7 +8,7 @@ import {
   isFieldGraph,
 } from './engine/deckflow';
 import { runAgentLocally } from './engine/localRunner';
-import type { FieldEdge, FieldGraph, FieldNode, RecalledFact } from './engine/deckflow';
+import type { FieldEdge, FieldGraph, FieldNode } from './engine/deckflow';
 
 const STORAGE_KEY = 'deckflow.graph.v1';
 const TEXT_WIDTH = 340;
@@ -16,25 +16,10 @@ const AGENT_WIDTH = 380;
 const TEXT_PORT_Y = 84;
 const AGENT_PORT_Y = 108;
 
-const MCP_TOOLS = [
-  {
-    name: 'set_dbm',
-    args: '{ "key": ["src", "dst"], "dbm": -20 }',
-    text: '修改一条 text→agent 连线的 dBm（key = [src, dst]）',
-  },
-  {
-    name: 'recall_facts',
-    args: '{ "agentId": "agent-seed", "dbm": -20 }',
-    text: 'Agent 框按 dBm 获取 text 卡，并回写相关连线 dBm',
-  },
-];
-
 interface AgentRunResult {
   dbm: number;
   answer?: string;
-  facts?: RecalledFact[];
   resultFactId?: string;
-  isolatedNodeIds?: string[];
 }
 
 function loadInitialGraph(): FieldGraph {
@@ -47,11 +32,19 @@ function loadInitialGraph(): FieldGraph {
   return createInitialGraph();
 }
 
+function nodeWidth(node: FieldNode): number {
+  return node.type === 'text' ? TEXT_WIDTH : AGENT_WIDTH;
+}
+
+function nodePortY(node: FieldNode): number {
+  return node.type === 'text' ? TEXT_PORT_Y : AGENT_PORT_Y;
+}
+
 function edgePath(from: FieldNode, to: FieldNode) {
-  const x1 = from.x + TEXT_WIDTH;
-  const y1 = from.y + TEXT_PORT_Y;
+  const x1 = from.x + nodeWidth(from);
+  const y1 = from.y + nodePortY(from);
   const x2 = to.x;
-  const y2 = to.y + AGENT_PORT_Y;
+  const y2 = to.y + nodePortY(to);
   const bend = Math.max(60, Math.abs(x2 - x1) * 0.4);
   return {
     d: `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`,
@@ -65,31 +58,14 @@ export default function App() {
   const graphRef = useRef(graph);
   graphRef.current = graph;
   const mainRef = useRef<HTMLElement>(null);
-  const fittedRef = useRef(false);
 
   const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
   const [hovered, setHovered] = useState<string | null>(null);
   const [running, setRunning] = useState<string | null>(null);
-  const [message, setMessage] = useState('');
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [hydrated, setHydrated] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const mcpUrl = `${location.origin}/mcp`;
-
-  const copyMcpUrl = useCallback(() => {
-    navigator.clipboard?.writeText(mcpUrl).catch(() => {});
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
-  }, [mcpUrl]);
-
-  useEffect(() => {
-    if (!message) return;
-    const timer = window.setTimeout(() => setMessage(''), 3000);
-    return () => window.clearTimeout(timer);
-  }, [message]);
 
   // Shared SQLite DB is the source of truth when a backend exists.
   useEffect(() => {
@@ -137,51 +113,13 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [graph, hydrated, apiOnline]);
 
-  const fitView = useCallback((target: FieldGraph) => {
-    const el = mainRef.current;
-    if (!el || target.nodes.length === 0) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return;
-
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    for (const node of target.nodes) {
-      const width = node.type === 'text' ? TEXT_WIDTH : AGENT_WIDTH;
-      const height = node.type === 'text' ? 165 : 230;
-      minX = Math.min(minX, node.x);
-      minY = Math.min(minY, node.y);
-      maxX = Math.max(maxX, node.x + width);
-      maxY = Math.max(maxY, node.y + height);
-    }
-    const pad = 36;
-    const top = 56;
-    const availW = Math.max(280, rect.width - pad * 2);
-    const availH = Math.max(220, rect.height - top - pad);
-    const zoom = Math.max(
-      0.35,
-      Math.min(1, Math.min(availW / Math.max(1, maxX - minX), availH / Math.max(1, maxY - minY)))
-    );
-    setViewport({
-      x: Math.round(pad + (availW - (maxX - minX) * zoom) / 2 - minX * zoom),
-      y: Math.round(top + (availH - (maxY - minY) * zoom) / 2 - minY * zoom),
-      zoom: Number(zoom.toFixed(3)),
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!hydrated || fittedRef.current) return;
-    fittedRef.current = true;
-    fitView(graphRef.current);
-  }, [hydrated, fitView]);
-
   // Wheel zoom centered on the cursor (native listener so preventDefault works).
   useEffect(() => {
     const el = mainRef.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
-      if ((event.target as HTMLElement).closest('[data-mcp-panel]')) return;
+      const target = event.target as HTMLElement;
+      if (target.closest('textarea,input,button')) return;
       event.preventDefault();
       const rect = el.getBoundingClientRect();
       const px = event.clientX - rect.left;
@@ -206,7 +144,7 @@ export default function App() {
   const startPan = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement;
-    if (target.closest('[data-source-node],[data-mcp-panel],button,input,textarea')) return;
+    if (target.closest('[data-source-node],button,input,textarea')) return;
     event.preventDefault();
     const startX = event.clientX;
     const startY = event.clientY;
@@ -287,10 +225,7 @@ export default function App() {
   );
 
   const runAgent = useCallback(async (agent: FieldNode) => {
-    if (!agent.prompt?.trim()) {
-      setMessage('先写 Prompt');
-      return;
-    }
+    if (!agent.prompt?.trim()) return;
     setRunning(agent.id);
     try {
       const input = {
@@ -346,9 +281,8 @@ export default function App() {
 
       graphRef.current = nextGraph;
       setGraph(nextGraph);
-      setMessage(`完成 · dBm ${result.dbm}${result.resultFactId ? ' · 新结果已入文本框' : ''}`);
     } catch (error) {
-      setMessage(`运行失败：${String(error)}`);
+      console.error(error);
     } finally {
       setRunning(null);
     }
@@ -377,12 +311,6 @@ export default function App() {
     <main
       ref={mainRef}
       onPointerDown={startPan}
-      onDoubleClick={(event) => {
-        const target = event.target as HTMLElement;
-        if (!target.closest('[data-source-node],[data-mcp-panel],button,input,textarea')) {
-          fitView(graphRef.current);
-        }
-      }}
       className="relative h-screen w-screen cursor-grab overflow-hidden bg-[#0b0d12] text-[#e6edf7] active:cursor-grabbing"
     >
       <div
@@ -393,80 +321,22 @@ export default function App() {
         }}
       />
 
-      <header className="absolute left-0 right-0 top-0 z-30 flex items-center justify-between px-4 py-3">
-        <span className="text-sm font-semibold tracking-wide text-white/85">DeckFlow</span>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => addNode('text')}
-            className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
-          >
-            <Plus size={13} /> 文本
-          </button>
-          <button
-            type="button"
-            onClick={() => addNode('agent')}
-            className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
-          >
-            <Plus size={13} /> Agent
-          </button>
-          <button
-            type="button"
-            onClick={() => setMcpOpen((open) => !open)}
-            className="rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
-          >
-            MCP
-          </button>
-        </div>
-      </header>
-
-      {mcpOpen && (
-        <div
-          data-mcp-panel
-          className="absolute right-4 top-14 z-40 w-[390px] max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-[#121722] p-3 shadow-2xl"
+      <header className="absolute right-0 top-0 z-30 flex items-center gap-2 p-4">
+        <button
+          type="button"
+          onClick={() => addNode('text')}
+          className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-white/85">MCP · JSON-RPC 2.0</span>
-            <button
-              type="button"
-              onClick={() => setMcpOpen(false)}
-              className="text-white/40 hover:text-white cursor-pointer"
-              title="关闭"
-            >
-              ×
-            </button>
-          </div>
-          <div className="mt-2 flex items-center gap-2 rounded-md border border-white/10 bg-black/20 px-2 py-1.5 font-mono text-[11px] text-sky-300">
-            <span className="min-w-0 flex-1 truncate">POST {mcpUrl}</span>
-            <button
-              type="button"
-              onClick={copyMcpUrl}
-              className="shrink-0 text-white/55 hover:text-white cursor-pointer"
-            >
-              {copied ? '已复制' : '复制'}
-            </button>
-          </div>
-          {apiOnline === false && (
-            <div className="mt-2 text-[11px] text-amber-300/85">
-              静态页没有 MCP 后端；本地 npm run dev 后可用。
-            </div>
-          )}
-          <div className="mt-3 space-y-2">
-            {MCP_TOOLS.map((tool) => (
-              <div key={tool.name} className="rounded-md border border-white/10 p-2">
-                <div className="font-mono text-[11px] text-violet-300">{tool.name}</div>
-                <div className="mt-1 text-[11px] leading-4 text-white/55">{tool.text}</div>
-                <div className="mt-1.5 overflow-x-auto rounded bg-black/25 px-2 py-1 font-mono text-[10px] text-white/65">
-                  {tool.args}
-                </div>
-              </div>
-            ))}
-          </div>
-          <div className="mt-2.5 text-[10px] leading-4 text-white/35">
-            全部工具：recall_facts · set_dbm · upsert_fact · list_connections · get_graph
-          </div>
-        </div>
-      )}
+          <Plus size={13} /> 文本
+        </button>
+        <button
+          type="button"
+          onClick={() => addNode('agent')}
+          className="flex items-center gap-1 rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
+        >
+          <Plus size={13} /> Agent
+        </button>
+      </header>
 
       <div
         className="absolute left-0 top-0 origin-top-left"
@@ -616,7 +486,7 @@ export default function App() {
               <div className="flex justify-end">
                 <button
                   type="button"
-                  disabled={running !== null}
+                  disabled={running !== null || !node.prompt?.trim()}
                   onClick={() => void runAgent(node)}
                   className="flex items-center gap-1.5 rounded-md bg-violet-500/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50 cursor-pointer"
                 >
@@ -633,16 +503,14 @@ export default function App() {
               className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-violet-300 bg-[#0b0d12]"
               style={{ left: -5, top: AGENT_PORT_Y - 5 }}
             />
+            <span
+              className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-violet-300 bg-[#0b0d12]"
+              style={{ right: -5, top: AGENT_PORT_Y - 5 }}
+            />
           </div>
         );
       })}
       </div>
-
-      {message && (
-        <div className="pointer-events-none absolute bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-md border border-white/10 bg-black/70 px-3 py-1.5 text-xs text-white/80 backdrop-blur">
-          {message}
-        </div>
-      )}
     </main>
   );
 }

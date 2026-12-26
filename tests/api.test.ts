@@ -51,6 +51,20 @@ async function callTool(
   return payload.result?.structuredContent ?? {};
 }
 
+async function getGraph() {
+  const state = (await (await fetch(`${baseUrl}/api/state`)).json()) as any;
+  return state.graph;
+}
+
+async function syncGraph(graph: any) {
+  const response = await fetch(`${baseUrl}/api/sync`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ graph }),
+  });
+  assert.equal(response.status, 200);
+}
+
 test('health and initial state expose one text + one agent + one latent edge', async () => {
   const health = (await (await fetch(`${baseUrl}/health`)).json()) as any;
   assert.equal(health.ok, true);
@@ -61,7 +75,7 @@ test('health and initial state expose one text + one agent + one latent edge', a
   assert.equal(state.graph.edges.length, 1);
 });
 
-test('MCP initialize and tools/list', async () => {
+test('MCP exposes exactly recall_facts and set_dbm', async () => {
   const init = await rpc(
     'initialize',
     { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test' } },
@@ -72,42 +86,83 @@ test('MCP initialize and tools/list', async () => {
   const tools = await rpc('tools/list', {}, 2);
   assert.deepEqual(
     tools.result?.tools?.map((tool) => tool.name),
-    ['recall_facts', 'set_dbm', 'upsert_fact', 'list_connections', 'get_graph']
+    ['recall_facts', 'set_dbm']
   );
 });
 
-test('MCP recall_facts respects dBm limits and upsert adds facts', async () => {
-  const texts = [
-    '事实 A：0 dBm 最严，只召回 1 条。',
-    '事实 B：-10 dBm 召回 3 条。',
-    '事实 C：-20 dBm 召回 5 条。',
-    '事实 D：hover 时才显示潜线。',
-  ];
-  for (let index = 0; index < texts.length; index += 1) {
-    await callTool('upsert_fact', { text: texts[index] }, 10 + index);
-  }
+test('MCP recall_facts uses agent + dBm to recall other text/agent cards', async () => {
+  const graph = await getGraph();
+  graph.nodes.push(
+    {
+      id: 'agent-other',
+      type: 'agent',
+      x: 520,
+      y: 520,
+      model: 'pi-runner/local',
+      prompt: '测试召回 agent 卡片 强度规则',
+      createdAt: 10,
+    },
+    {
+      id: 'text-a',
+      type: 'text',
+      x: 50,
+      y: 420,
+      text: '测试召回 text 卡片 强度规则',
+      createdAt: 11,
+    },
+    {
+      id: 'text-b',
+      type: 'text',
+      x: 50,
+      y: 620,
+      text: '另一条事实 强度规则',
+      createdAt: 12,
+    }
+  );
+  await syncGraph(graph);
 
   const atMinus10 = await callTool(
     'recall_facts',
-    { agentId: 'agent-seed', query: '事实 dBm 强度 潜线', dbm: -10 },
+    { agentId: 'agent-seed', dbm: -10 },
     20
   );
-  assert.equal(atMinus10.facts.length, 3);
   assert.equal(atMinus10.limit, 3);
-  assert.equal(atMinus10.degreeLimit, 4);
+  assert.equal(atMinus10.facts.length, 3);
+  assert.ok(atMinus10.facts.some((fact: any) => fact.id === 'agent-other' && fact.type === 'agent'));
+  assert.ok(atMinus10.facts.some((fact: any) => fact.type === 'text'));
+  assert.equal('degreeLimit' in atMinus10, false);
 
-  const atZero = await callTool(
-    'recall_facts',
-    { agentId: 'agent-seed', query: '事实 dBm 强度 潜线', dbm: 0 },
-    21
-  );
-  assert.equal(atZero.facts.length, 1);
+  const atZero = await callTool('recall_facts', { agentId: 'agent-seed', dbm: 0 }, 21);
   assert.equal(atZero.limit, 1);
-  assert.equal(atZero.degreeLimit, 2);
+  assert.equal(atZero.facts.length, 1);
 
-  const activeEdges = await callTool('list_connections', { agentId: 'agent-seed' }, 22);
-  assert.ok(Array.isArray(activeEdges.connections));
-  assert.ok(activeEdges.connections.every((edge: any) => edge.dbm <= 0));
+  const edges = (await getGraph()).edges;
+  const recalledAgentEdge = edges.find(
+    (edge: any) => edge.key[0] === 'agent-other' && edge.key[1] === 'agent-seed'
+  );
+  assert.ok(recalledAgentEdge);
+  assert.equal(recalledAgentEdge.dbm, -10);
+});
+
+test('MCP set_dbm modifies an existing [src, dst] edge and persists it', async () => {
+  const graph = await getGraph();
+  const target = graph.edges.find((edge: any) => edge.key[0] === 'text-seed');
+  assert.ok(target);
+  const key = [...target.key];
+
+  const changed = await callTool('set_dbm', { key, dbm: -20 }, 30);
+  assert.deepEqual(changed.key, key);
+  assert.equal(changed.dbm, -20);
+  assert.equal(changed.changed, true);
+
+  const state = await getGraph();
+  const edge = state.edges.find(
+    (item: any) => item.key[0] === key[0] && item.key[1] === key[1]
+  );
+  assert.equal(edge?.dbm, -20);
+
+  const bad = await rpc('tools/call', { name: 'set_dbm', arguments: { key: 'bad', dbm: 0 } }, 31);
+  assert.equal(bad.result?.isError, true);
 });
 
 test('pi-runner compatible /fn endpoint runs one round and exposes testCases', async () => {
@@ -129,7 +184,10 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(data.result.dbm, -10);
   assert.equal(data.result.toolCalls.length, 1);
   assert.equal(data.result.toolCalls[0].tool, 'recall_facts');
-  assert.equal(data.result.toolCalls[0].arguments.dbm, -10);
+  assert.deepEqual(data.result.toolCalls[0].arguments, {
+    agentId: 'agent-seed',
+    dbm: -10,
+  });
   assert.ok(data.result.facts.length <= data.result.recallLimit);
 
   const testResponse = await fetch(`${baseUrl}/fn/deckflow/agent/test`, {
@@ -144,106 +202,34 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(testData.results[2].result.dbm, -20);
 });
 
-test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the tool call', async () => {
-  const stateResponse = await fetch(`${baseUrl}/api/state`);
-  const state = (await stateResponse.json()) as any;
-  const graph = state.graph;
-  graph.nodes.push({
-    id: 'text-shared-db',
-    type: 'text',
-    x: 120,
-    y: 420,
-    text: '统一 DB 事实：DeckFlow 共享 SQLite，调阅强度由 tool 参数指定',
-    createdAt: Date.now(),
-  });
-  const syncResponse = await fetch(`${baseUrl}/api/sync`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ graph }),
-  });
-  assert.equal(syncResponse.status, 200);
-
-  const mcpResponse = await fetch(`${baseUrl}/mcp`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 9,
-      method: 'tools/call',
-      params: {
-        name: 'recall_facts',
-        arguments: {
-          agentId: 'agent-seed',
-          query: '统一 DB 事实 DeckFlow 共享 SQLite 调阅强度 tool 参数',
-          dbm: -10,
-        },
-      },
-    }),
-  });
-  const mcpData = (await mcpResponse.json()) as any;
-  const payload = JSON.parse(mcpData.result.content[0].text);
-  assert.ok(
-    payload.facts.some((fact: any) => fact.id === 'text-shared-db'),
-    'MCP recall_facts must read the fact written by canvas /api/sync from the same DB'
+test('canvas /api/sync and MCP recall share one SQLite DB', async () => {
+  const graph = await getGraph();
+  graph.nodes.push(
+    {
+      id: 'agent-shared',
+      type: 'agent',
+      x: 520,
+      y: 780,
+      model: 'pi-runner/local',
+      prompt: '唯一暗号 alpha-9271',
+      createdAt: 20,
+    },
+    {
+      id: 'text-shared-db',
+      type: 'text',
+      x: 120,
+      y: 420,
+      text: '唯一暗号 alpha-9271 共享 SQLite',
+      createdAt: 21,
+    }
   );
+  await syncGraph(graph);
+
+  const payload = await callTool(
+    'recall_facts',
+    { agentId: 'agent-shared', dbm: -10 },
+    40
+  );
+  assert.ok(payload.facts.some((fact: any) => fact.id === 'text-shared-db'));
   assert.equal(payload.dbm, -10);
-
-  const fnResponse = await fetch(`${baseUrl}/fn/deckflow/agent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      input: {
-        agentId: 'agent-seed',
-        model: 'pi-runner/local',
-        prompt: '统一 DB 事实：调阅强度由 tool 参数指定吗？',
-      },
-    }),
-  });
-  const fnData = (await fnResponse.json()) as any;
-  assert.equal(fnData.ok, true);
-  assert.equal(fnData.result.dbm, -10);
-  assert.ok(fnData.result.facts.some((fact: any) => fact.id === 'text-shared-db'));
-  assert.ok(fnData.graph.nodes.some((node: any) => node.id === 'text-shared-db'));
-  assert.ok(fnData.result.resultFactId);
-  const resultFact = fnData.graph.nodes.find(
-    (node: any) => node.id === fnData.result.resultFactId
-  );
-  assert.equal(resultFact?.type, 'text');
-  assert.equal('origin' in resultFact, false);
-  assert.equal('dbm' in resultFact, false);
-  assert.equal(resultFact?.text, fnData.result.answer);
-});
-
-test('set_dbm lets an agent change a [src, dst] edge dBm in the shared DB', async () => {
-  const before = await callTool('list_connections', { agentId: 'agent-seed' }, 30);
-  const target = before.connections.find((item: any) => item.to === 'agent-seed');
-  assert.ok(target, 'expected an incoming edge for agent-seed');
-  const key = [target.from, target.to];
-  assert.deepEqual(target.key, key);
-
-  const changed = await callTool('set_dbm', { key, dbm: -20 }, 31);
-  assert.deepEqual(changed.key, key);
-  assert.equal(changed.src, target.from);
-  assert.equal(changed.dst, target.to);
-  assert.equal(changed.dbm, -20);
-  assert.equal(changed.changed, true);
-  const changedConnection = changed.connections.find(
-    (edge: any) => JSON.stringify(edge.key) === JSON.stringify(key)
-  );
-  assert.equal(changedConnection?.dbm, -20);
-
-  // dBm is mutable: the same key can be changed again via src + dst.
-  const changedAgain = await callTool(
-    'set_dbm',
-    { src: target.from, dst: target.to, dbm: 0 },
-    32
-  );
-  assert.equal(changedAgain.dbm, 0);
-  assert.equal(changedAgain.previousDbm, -20);
-
-  const state = (await (await fetch(`${baseUrl}/api/state`)).json()) as any;
-  const edge = state.graph.edges.find(
-    (item: any) => item.key[0] === target.from && item.key[1] === target.to
-  );
-  assert.equal(edge?.dbm, 0);
 });

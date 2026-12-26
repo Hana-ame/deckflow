@@ -24,7 +24,7 @@ export type EdgeKey = [string, string];
 export interface FieldEdge {
   /** Canonical edge key = [src, dst]. */
   key: EdgeKey;
-  /** Mutable connection strength; agents can change it per edge. */
+  /** Connection strength in dBm. */
   dbm: number;
 }
 
@@ -38,38 +38,25 @@ export interface DbmInfo {
   dbm: number;
   /** Number of 10 dB steps below 0 dBm */
   k: number;
-  /** Maximum recalled fact boxes */
-  recallLimit: number;
-  /** Allowed fact-chain hop depth */
-  hops: number;
-  /** Maximum incoming edges per agent / outgoing edges per text */
-  degreeLimit: number;
+  /** Maximum recalled cards */
+  limit: number;
 }
 
 export interface RecalledFact {
   id: string;
+  type: FieldNodeType;
   text: string;
   score: number;
 }
 
-export interface DegreeEnforcement {
-  graph: FieldGraph;
-  insertedNodeIds: string[];
-  insertedEdges: number;
-  removedEdges: number;
-}
-
 export interface RecallResult {
   agentId: string;
-  query: string;
   facts: RecalledFact[];
   dbm: number;
   limit: number;
-  degreeLimit: number;
   addedEdges: number;
   updatedEdges: number;
   graph: FieldGraph;
-  isolatedNodeIds: string[];
 }
 
 let idCounter = 0;
@@ -100,13 +87,7 @@ export function normalizeDbm(value: unknown): number {
 export function dbmInfo(dbmInput: unknown): DbmInfo {
   const dbm = normalizeDbm(dbmInput);
   const k = Math.max(0, Math.floor(-dbm / 10));
-  return {
-    dbm,
-    k,
-    recallLimit: 1 + 2 * k,
-    hops: 1 + Math.floor(k / 2),
-    degreeLimit: 2 + 2 * k,
-  };
+  return { dbm, k, limit: 1 + 2 * k };
 }
 
 export function cloneGraph(graph: FieldGraph): FieldGraph {
@@ -124,9 +105,6 @@ export function createInitialGraph(): FieldGraph {
   const now = Date.now();
   const textId = 'text-seed';
   const agentId = 'agent-seed';
-  const seedText =
-    '事实写在这里：Agent 只通过 tools 按 dBm 强度召回它，dBm 只存在连线上。';
-  const seedPrompt = '通过 tools 召回事实，简要说明这个画布。';
 
   return {
     version: 1,
@@ -136,7 +114,7 @@ export function createInitialGraph(): FieldGraph {
         type: 'text',
         x: 50,
         y: 150,
-        text: seedText,
+        text: '事实写在这里：Agent 只通过 tools 按 dBm 强度召回它，dBm 只存在连线上。',
         createdAt: now,
       },
       {
@@ -145,12 +123,10 @@ export function createInitialGraph(): FieldGraph {
         x: 470,
         y: 120,
         model: 'pi-runner/local',
-        prompt: seedPrompt,
+        prompt: '通过 tools 召回事实，简要说明这个画布。',
         createdAt: now + 1,
       },
     ],
-    // The latent edge is stored in the graph, but the UI never paints edges
-    // until one of its endpoint nodes is hovered.
     edges: [
       {
         key: edgeKey(textId, agentId),
@@ -182,12 +158,7 @@ export function isFieldGraph(value: unknown): value is FieldGraph {
   );
 }
 
-function truncate(input: string, maxLength: number): string {
-  const clean = input.replace(/\s+/g, ' ').trim();
-  return clean.length > maxLength ? `${clean.slice(0, maxLength - 1)}…` : clean;
-}
-
-/** Lightweight offline tokenizer for fact ranking (CJK bigrams + latin words). */
+/** Lightweight offline tokenizer (CJK bigrams + latin words). */
 export function tokenize(input: string): string[] {
   const lower = input.toLowerCase();
   const tokens = new Set<string>();
@@ -204,31 +175,38 @@ export function tokenize(input: string): string[] {
   return [...tokens];
 }
 
+function cardText(node: FieldNode): string {
+  if (node.type === 'text') return node.text ?? '';
+  return node.prompt || node.model || '';
+}
+
+/** Rank every other text/agent card for the target agent. */
 export function rankFacts(
   graph: FieldGraph,
+  agentId: string,
   query: string,
   limit: number
 ): RecalledFact[] {
   const queryTokens = tokenize(query);
-  const texts = graph.nodes.filter((node) => node.type === 'text');
+  const loweredQuery = query.trim().toLowerCase();
+  const candidates = graph.nodes.filter((node) => node.id !== agentId);
 
-  const scored = texts.map((node, index) => {
-    const raw = node.text ?? '';
-    const textTokens = tokenize(raw);
-    const textSet = new Set(textTokens);
+  const scored = candidates.map((node, index) => {
+    const text = cardText(node);
+    const haystack = `${node.text ?? ''} ${node.prompt ?? ''} ${node.model ?? ''}`;
+    const haystackTokens = new Set(tokenize(haystack));
     let score = 0;
     for (const token of queryTokens) {
-      if (textSet.has(token)) score += token.length >= 2 ? 2 : 1;
+      if (haystackTokens.has(token)) score += token.length >= 2 ? 2 : 1;
     }
-    const loweredQuery = query.trim().toLowerCase();
-    if (loweredQuery.length >= 2 && raw.toLowerCase().includes(loweredQuery)) {
+    if (loweredQuery.length >= 2 && haystack.toLowerCase().includes(loweredQuery)) {
       score += 8;
     }
     return {
       id: node.id,
-      text: raw,
+      type: node.type,
+      text,
       score,
-      // Keep deterministic order when scores tie.
       order: index,
     };
   });
@@ -236,8 +214,9 @@ export function rankFacts(
   return scored
     .sort((a, b) => b.score - a.score || a.order - b.order)
     .slice(0, Math.max(1, limit))
-    .map(({ id, text, score }) => ({
+    .map(({ id, type, text, score }) => ({
       id,
+      type,
       text,
       score: Number(score.toFixed(2)),
     }));
@@ -274,9 +253,9 @@ function pushEdge(
 ): FieldEdge | null {
   const fromNode = graph.nodes.find((n) => n.id === from);
   const toNode = graph.nodes.find((n) => n.id === to);
-  if (!fromNode || !toNode) return null;
-  // Enforce the single legal direction: text -> agent.
-  if (fromNode.type !== 'text' || toNode.type !== 'agent') return null;
+  if (!fromNode || !toNode || fromNode.id === toNode.id) return null;
+  // Every edge points into an agent; the source may be a text or agent card.
+  if (toNode.type !== 'agent') return null;
   const existing = graph.edges.find((e) => e.key[0] === from && e.key[1] === to);
   if (existing) {
     existing.dbm = dbm;
@@ -287,150 +266,9 @@ function pushEdge(
   return edge;
 }
 
-/**
- * Enforce degree limits. 0 dBm allows 2 degrees, -10 allows 4, -20 allows 6.
- * - Overflowing agent in-degree: move overflow behind a relay agent + relay fact.
- * - Overflowing text out-degree: clone a mirror fact source for overflow agents.
- */
-export function enforceDegrees(
-  input: FieldGraph,
-  dbmInput: unknown,
-  maxRounds = 14
-): DegreeEnforcement {
-  const graph = cloneGraph(input);
-  const baseDbm = normalizeDbm(dbmInput);
-  const degreeLimit = dbmInfo(baseDbm).degreeLimit;
-  const insertedNodeIds: string[] = [];
-  let insertedEdges = 0;
-  let removedEdges = 0;
-
-  for (let round = 0; round < maxRounds; round += 1) {
-    let changed = false;
-
-    // 1) Agent in-degree
-    const agents = graph.nodes.filter((node) => node.type === 'agent');
-    for (const agent of agents) {
-      const incoming = graph.edges.filter((edge) => edge.key[1] === agent.id);
-      if (incoming.length <= degreeLimit) continue;
-
-      const keepCount = Math.max(0, degreeLimit - 1);
-      const kept = incoming.slice(0, keepCount);
-      const overflow = incoming.slice(keepCount);
-      const keepKeys = new Set(kept.map((edge) => JSON.stringify(edge.key)));
-      graph.edges = graph.edges.filter((edge) =>
-        edge.key[1] === agent.id ? keepKeys.has(JSON.stringify(edge.key)) : true
-      );
-      removedEdges += overflow.length;
-
-      const sources = overflow
-        .map((edge) => graph.nodes.find((node) => node.id === edge.key[0]))
-        .filter((node): node is FieldNode => Boolean(node));
-      const avgX =
-        sources.reduce((sum, node) => sum + node.x, 0) / Math.max(1, sources.length);
-      const avgY =
-        sources.reduce((sum, node) => sum + node.y, 0) / Math.max(1, sources.length);
-
-      const relayPos = findFreePosition(graph, avgX + 150, avgY + 170);
-      const relayAgent: FieldNode = {
-        id: makeId('agent-relay'),
-        type: 'agent',
-        x: relayPos.x,
-        y: relayPos.y,
-        model: 'relay/isolate',
-        prompt: `隔离中继：汇总 ${overflow.length} 条事实。`,
-        createdAt: Date.now(),
-      };
-      graph.nodes.push(relayAgent);
-      insertedNodeIds.push(relayAgent.id);
-
-      for (const edge of overflow) {
-        const created = pushEdge(graph, edge.key[0], relayAgent.id, edge.dbm);
-        if (created) insertedEdges += 1;
-      }
-
-      const relayTextPos = findFreePosition(
-        graph,
-        relayAgent.x - 420,
-        relayAgent.y + 20
-      );
-      const relayText: FieldNode = {
-        id: makeId('text-relay'),
-        type: 'text',
-        x: relayTextPos.x,
-        y: relayTextPos.y,
-        text: `隔离中继事实源（汇总 ${overflow.length} 条输入）：\n${sources
-          .map((node) => `· ${truncate(node.text ?? '', 78)}`)
-          .join('\n')}`,
-        createdAt: Date.now() + 1,
-      };
-      graph.nodes.push(relayText);
-      insertedNodeIds.push(relayText.id);
-      const bridge = pushEdge(
-        graph,
-        relayText.id,
-        agent.id,
-        baseDbm
-      );
-      if (bridge) insertedEdges += 1;
-
-      changed = true;
-      break;
-    }
-    if (changed) continue;
-
-    // 2) Text out-degree
-    const texts = graph.nodes.filter((node) => node.type === 'text');
-    for (const text of texts) {
-      const outgoing = graph.edges.filter((edge) => edge.key[0] === text.id);
-      if (outgoing.length <= degreeLimit) continue;
-
-      const keepCount = Math.max(0, degreeLimit - 1);
-      const kept = outgoing.slice(0, keepCount);
-      const overflow = outgoing.slice(keepCount);
-      const keepKeys = new Set(kept.map((edge) => JSON.stringify(edge.key)));
-      graph.edges = graph.edges.filter((edge) =>
-        edge.key[0] === text.id ? keepKeys.has(JSON.stringify(edge.key)) : true
-      );
-      removedEdges += overflow.length;
-
-      const targetNodes = overflow
-        .map((edge) => graph.nodes.find((node) => node.id === edge.key[1]))
-        .filter((node): node is FieldNode => Boolean(node));
-      const avgX =
-        targetNodes.reduce((sum, node) => sum + node.x, 0) /
-        Math.max(1, targetNodes.length);
-      const avgY =
-        targetNodes.reduce((sum, node) => sum + node.y, 0) /
-        Math.max(1, targetNodes.length);
-      const mirrorPos = findFreePosition(graph, (text.x + avgX) / 2, avgY + 140);
-      const mirror: FieldNode = {
-        id: makeId('text-mirror'),
-        type: 'text',
-        x: mirrorPos.x,
-        y: mirrorPos.y,
-        text: text.text,
-        createdAt: Date.now(),
-      };
-      graph.nodes.push(mirror);
-      insertedNodeIds.push(mirror.id);
-
-      for (const edge of overflow) {
-        const created = pushEdge(graph, mirror.id, edge.key[1], edge.dbm);
-        if (created) insertedEdges += 1;
-      }
-      changed = true;
-      break;
-    }
-
-    if (!changed) break;
-  }
-
-  return { graph, insertedNodeIds, insertedEdges, removedEdges };
-}
-
 export function recallFacts(
   input: FieldGraph,
-  args: { agentId: string; query?: string; dbm?: number }
+  args: { agentId: string; dbm?: number }
 ): RecallResult {
   const dbm = normalizeDbm(args.dbm);
   const info = dbmInfo(dbm);
@@ -442,8 +280,7 @@ export function recallFacts(
     throw new Error(`Agent not found: ${args.agentId}`);
   }
 
-  // dBm only lives on edges (key = [src, dst]), never on the agent node.
-  const facts = rankFacts(graph, args.query ?? agent.prompt ?? '', info.recallLimit);
+  const facts = rankFacts(graph, agent.id, agent.prompt ?? '', info.limit);
   let addedEdges = 0;
   let updatedEdges = 0;
   for (const fact of facts) {
@@ -461,35 +298,21 @@ export function recallFacts(
     if (created) addedEdges += 1;
   }
 
-  const enforced = enforceDegrees(graph, dbm);
   return {
     agentId: agent.id,
-    query: args.query ?? agent.prompt ?? '',
     facts,
     dbm,
-    limit: info.recallLimit,
-    degreeLimit: info.degreeLimit,
+    limit: info.limit,
     addedEdges,
     updatedEdges,
-    graph: enforced.graph,
-    isolatedNodeIds: enforced.insertedNodeIds,
+    graph,
   };
 }
 
-/**
- * Agent-editable connection strength. Locate one edge by its `[src, dst]` key
- * (or explicit src/dst) and overwrite its dBm in the graph.
- */
+/** Modify the dBm of one existing edge identified by its [src, dst] key. */
 export function setEdgeDbm(
   input: FieldGraph,
-  args: {
-    key?: unknown;
-    src?: string;
-    dst?: string;
-    from?: string;
-    to?: string;
-    dbm: unknown;
-  }
+  args: { key?: unknown; dbm: unknown }
 ): {
   graph: FieldGraph;
   key: EdgeKey;
@@ -500,13 +323,9 @@ export function setEdgeDbm(
   if (args.dbm === undefined || args.dbm === null || args.dbm === '') {
     throw new Error('dbm is required');
   }
-  const src = args.src ?? args.from;
-  const dst = args.dst ?? args.to;
-  const explicitKey = parseEdgeKey(args.key);
-  const requestedKey =
-    explicitKey ?? (src && dst ? edgeKey(src, dst) : null);
+  const requestedKey = parseEdgeKey(args.key);
   if (!requestedKey) {
-    throw new Error('edge key [src, dst] or src + dst is required');
+    throw new Error('edge key [src, dst] is required');
   }
 
   const graph = cloneGraph(input);
@@ -528,55 +347,9 @@ export function setEdgeDbm(
   };
 }
 
-export function upsertFact(
-  input: FieldGraph,
-  args: { text: string; sourceAgentId?: string; dbm?: number }
-): {
-  graph: FieldGraph;
-  node: FieldNode;
-  edgeAdded: boolean;
-  isolatedNodeIds: string[];
-} {
-  const graph = cloneGraph(input);
-  const dbm = normalizeDbm(args.dbm);
-  const source = args.sourceAgentId
-    ? graph.nodes.find((node) => node.id === args.sourceAgentId)
-    : undefined;
-  const references = graph.nodes.filter((node) => node.type === 'text');
-  const anchor = references[references.length - 1];
-  const pos = findFreePosition(
-    graph,
-    (source?.x ?? anchor?.x ?? 100) - (source ? 400 : 20),
-    (source?.y ?? anchor?.y ?? 190) + 210
-  );
-  const node: FieldNode = {
-    id: makeId('text'),
-    type: 'text',
-    x: pos.x,
-    y: pos.y,
-    text: args.text.trim() || '（空事实）',
-    createdAt: Date.now(),
-  };
-  graph.nodes.push(node);
-
-  let edgeAdded = false;
-  if (source && source.type === 'agent') {
-    const created = pushEdge(graph, node.id, source.id, dbm);
-    if (created) edgeAdded = true;
-  }
-  const enforced = enforceDegrees(graph, dbm);
-  return {
-    graph: enforced.graph,
-    node,
-    edgeAdded,
-    isolatedNodeIds: enforced.insertedNodeIds,
-  };
-}
-
 /**
- * Agent output is a new fact box: append the answer as a plain text node
+ * Agent output is a new text box: append the answer as a plain text node
  * (no special type/origin, no edge yet) placed below the producing agent.
- * Later agent runs can recall it through tools like any other text.
  */
 export function appendAgentResultFact(
   input: FieldGraph,

@@ -5,16 +5,14 @@ import {
   createInitialGraph,
   dbmInfo,
   edgeKey,
-  enforceDegrees,
   normalizeDbm,
   recallFacts,
   setEdgeDbm,
-  upsertFact,
 } from '../src/engine/deckflow.ts';
 import type { FieldGraph, FieldNode } from '../src/engine/deckflow.ts';
 import { runAgentLocally } from '../src/engine/localRunner.ts';
 
-test('initial graph: one text, one agent, latent edge hidden by default in UI', () => {
+test('initial graph: one text, one agent, one latent edge', () => {
   const graph = createInitialGraph();
   assert.equal(graph.nodes.length, 2);
   assert.equal(graph.nodes.filter((node) => node.type === 'text').length, 1);
@@ -39,11 +37,7 @@ test('edge key is [src, dst] and dBm is mutable via setEdgeDbm', () => {
   assert.equal(first.graph.edges[0].dbm, -20);
   assert.deepEqual(first.graph.edges[0].key, key);
 
-  const second = setEdgeDbm(first.graph, {
-    src: 'text-seed',
-    dst: 'agent-seed',
-    dbm: 0,
-  });
+  const second = setEdgeDbm(first.graph, { key, dbm: 0 });
   assert.deepEqual(second.key, key);
   assert.equal(second.previousDbm, -20);
   assert.equal(second.graph.edges[0].dbm, 0);
@@ -51,133 +45,75 @@ test('edge key is [src, dst] and dBm is mutable via setEdgeDbm', () => {
     () => setEdgeDbm(second.graph, { key: ['no-such-edge', 'agent-seed'], dbm: -10 }),
     /Edge not found/
   );
+  assert.throws(() => setEdgeDbm(second.graph, { key: 'bad', dbm: -10 }), /edge key/);
 });
 
-test('dBm mapping: 0 strict, negative widens recall and degree limits', () => {
+test('dBm mapping: 0 strict, negative widens recall limit', () => {
   assert.equal(normalizeDbm(5), 0);
   assert.equal(normalizeDbm(-5), -10);
   assert.equal(normalizeDbm(-29), -30);
   assert.deepEqual(
-    [0, -10, -20, -30].map((value) => {
-      const info = dbmInfo(value);
-      return [info.recallLimit, info.hops, info.degreeLimit];
-    }),
-    [
-      [1, 1, 2],
-      [3, 1, 4],
-      [5, 2, 6],
-      [7, 2, 8],
-    ]
+    [0, -10, -20, -30].map((value) => dbmInfo(value).limit),
+    [1, 3, 5, 7]
   );
 });
 
-test('recall respects dBm limits and only emits text -> agent edges', () => {
-  let graph = createInitialGraph();
-  for (let index = 1; index <= 6; index += 1) {
-    graph = upsertFact(graph, {
-      text: `事实 ${index}：DeckFlow 的 dBm 强度规则与事实召回。`,
-      dbm: -10,
-    }).graph;
-  }
+test('recall_facts picks other text/agent cards and writes their edge dBm', () => {
+  const graph = createInitialGraph();
+  graph.nodes[1].prompt = '强度规则 另一个agent';
+  const otherAgent: FieldNode = {
+    id: 'agent-other',
+    type: 'agent',
+    x: 520,
+    y: 520,
+    model: 'pi-runner/local',
+    prompt: '强度规则 另一个agent 事实召回',
+    createdAt: 2,
+  };
+  const extraText: FieldNode = {
+    id: 'text-extra',
+    type: 'text',
+    x: 50,
+    y: 520,
+    text: '强度规则 事实召回',
+    createdAt: 3,
+  };
+  graph.nodes.push(otherAgent, extraText);
 
-  const atMinus10 = recallFacts(graph, {
-    agentId: 'agent-seed',
-    query: 'dBm 强度规则 事实',
-    dbm: -10,
-  });
+  const atMinus10 = recallFacts(graph, { agentId: 'agent-seed', dbm: -10 });
   assert.equal(atMinus10.limit, 3);
   assert.equal(atMinus10.facts.length, 3);
+  assert.ok(atMinus10.facts.some((fact) => fact.type === 'text'));
+  assert.ok(atMinus10.facts.some((fact) => fact.type === 'agent' && fact.id === 'agent-other'));
+  assert.ok(atMinus10.facts.every((fact) => fact.id !== 'agent-seed'));
+  const agentEdge = atMinus10.graph.edges.find(
+    (edge) => edge.key[0] === 'agent-other' && edge.key[1] === 'agent-seed'
+  );
+  assert.ok(agentEdge);
+  assert.equal(agentEdge.dbm, -10);
 
-  const atZero = recallFacts(graph, {
-    agentId: 'agent-seed',
-    query: 'dBm 强度规则 事实',
-    dbm: 0,
-  });
+  const atZero = recallFacts(graph, { agentId: 'agent-seed', dbm: 0 });
   assert.equal(atZero.limit, 1);
   assert.equal(atZero.facts.length, 1);
-
-  for (const edge of atMinus10.graph.edges) {
-    const from = atMinus10.graph.nodes.find((node) => node.id === edge.key[0]);
-    const to = atMinus10.graph.nodes.find((node) => node.id === edge.key[1]);
-    assert.equal(from?.type, 'text');
-    assert.equal(to?.type, 'agent');
-  }
+  assert.ok(atZero.graph.edges.every((edge) => edge.key[1] === 'agent-seed'));
 });
 
-test('agent in-degree overflow inserts an isolation relay agent + relay fact', () => {
+test('agent-to-agent edges can have their dBm changed later', () => {
   const graph = createInitialGraph();
-  for (let index = 1; index <= 4; index += 1) {
-    const node: FieldNode = {
-      id: `text-fit-${index}`,
-      type: 'text',
-      x: 80 * index,
-      y: 520,
-      text: `待隔离事实 ${index}`,
-      createdAt: index,
-    };
-    graph.nodes.push(node);
-    graph.edges.push({
-      key: [node.id, 'agent-seed'],
-      dbm: 0,
-    });
-  }
-  assert.equal(graph.edges.filter((edge) => edge.key[1] === 'agent-seed').length, 5);
-
-  const enforced = enforceDegrees(graph, 0);
-  const targetIncoming = enforced.graph.edges.filter(
-    (edge) => edge.key[1] === 'agent-seed'
-  );
-  assert.ok(targetIncoming.length <= 2, `target degree ${targetIncoming.length}`);
-  assert.ok(
-    enforced.insertedNodeIds.some((id) => id.startsWith('agent-relay')),
-    'expected relay agent'
-  );
-  assert.ok(
-    enforced.insertedNodeIds.some((id) => id.startsWith('text-relay')),
-    'expected relay fact'
-  );
-  for (const edge of enforced.graph.edges) {
-    const from = enforced.graph.nodes.find((node) => node.id === edge.key[0]);
-    const to = enforced.graph.nodes.find((node) => node.id === edge.key[1]);
-    assert.equal(from?.type, 'text');
-    assert.equal(to?.type, 'agent');
-  }
-});
-
-test('text out-degree overflow clones a mirror fact source', () => {
-  const graph: FieldGraph = createInitialGraph();
-  for (let index = 1; index <= 3; index += 1) {
-    const agentId = `agent-extra-${index}`;
-    graph.nodes.push({
-      id: agentId,
-      type: 'agent',
-      x: 610,
-      y: 420 + index * 180,
-      model: 'pi-runner/local',
-      prompt: '测试',
-      createdAt: index,
-    });
-    graph.edges.push({
-      key: ['text-seed', agentId],
-      dbm: 0,
-    });
-  }
-  assert.equal(graph.edges.filter((edge) => edge.key[0] === 'text-seed').length, 4);
-
-  const enforced = enforceDegrees(graph, 0);
-  assert.ok(
-    enforced.insertedNodeIds.some((id) => id.startsWith('text-mirror')),
-    'expected mirror text fact source'
-  );
-  assert.ok(
-    enforced.graph.edges.filter((edge) => edge.key[0] === 'text-seed').length <= 2
-  );
-  for (const edge of enforced.graph.edges) {
-    const from = enforced.graph.nodes.find((node) => node.id === edge.key[0]);
-    const to = enforced.graph.nodes.find((node) => node.id === edge.key[1]);
-    assert.equal(from?.type, 'text');
-    assert.equal(to?.type, 'agent');
-  }
+  graph.nodes.push({
+    id: 'agent-other',
+    type: 'agent',
+    x: 520,
+    y: 520,
+    model: 'pi-runner/local',
+    prompt: '测试中继 agent 卡片',
+    createdAt: 2,
+  });
+  const recalled = recallFacts(graph, { agentId: 'agent-seed', dbm: -10 });
+  const key = ['agent-other', 'agent-seed'];
+  const changed = setEdgeDbm(recalled.graph, { key, dbm: -30 });
+  assert.deepEqual(changed.key, key);
+  assert.equal(changed.edge.dbm, -30);
 });
 
 test('local static fallback mirrors pi-runner single-round semantics', () => {
@@ -190,22 +126,22 @@ test('local static fallback mirrors pi-runner single-round semantics', () => {
   assert.equal(result.dbm, -10);
   assert.equal(result.toolCalls.length, 1);
   assert.equal(result.toolCalls[0].tool, 'recall_facts');
-  assert.equal(result.toolCalls[0].arguments.dbm, -10);
+  assert.deepEqual(result.toolCalls[0].arguments, {
+    agentId: 'agent-seed',
+    dbm: -10,
+  });
   assert.ok(result.facts.length <= result.recallLimit);
   assert.match(result.answer, /test\/local/);
   assert.equal(graph.version, 1);
 
-  // Agent can choose and change tool dBm; the [src, dst] edge reflects the new value.
   const changed = runAgentLocally(createInitialGraph(), {
     agentId: 'agent-seed',
     model: 'test/local',
     prompt: '请用 -20 dBm 召回 DeckFlow 的强度规则。',
   });
   assert.equal(changed.result.dbm, -20);
-  assert.equal(changed.result.toolCalls[0].arguments.dbm, -20);
   assert.equal(changed.graph.edges[0].dbm, -20);
 
-  // Agent output is a separate fact box; later agents can recall it as text.
   assert.equal(graph.nodes.length, 3);
   const resultNode = graph.nodes.find((node) => node.id === result.resultFactId);
   assert.ok(resultNode);
