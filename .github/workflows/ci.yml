@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Unit + MCP/pi-runner API tests
+        run: npm test
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Assert build artifacts
+        run: |
+          test -s dist/index.html
+          grep -q '<div id="root"></div>' dist/index.html
+          test -n "$(ls dist/assets/*.js 2>/dev/null)"
+          test -n "$(ls dist/assets/*.css 2>/dev/null)"
+          echo "✓ dist/index.html + JS/CSS artifacts present"
+
+      - name: Production server smoke (dist + /mcp + /fn)
+        run: |
+          npm start > /tmp/sourcefield-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:3000/health > /tmp/sourcefield-health.json; then
+              break
+            fi
+            sleep 0.5
+          done
+          cat /tmp/sourcefield-health.json
+          node -e "const h=require('/tmp/sourcefield-health.json'); if(!h.ok || h.stats.texts!==1 || h.stats.agents!==1) process.exit(1)"
+          curl -sf http://127.0.0.1:3000/ | grep -q '源场 SourceField'
+          curl -sf http://127.0.0.1:3000/mcp \
+            -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
+            | grep -q 'recall_facts'
+          curl -sf http://127.0.0.1:3000/fn/sourcefield/agent \
+            -H 'Content-Type: application/json' \
+            -d '{"input":{"agentId":"agent-seed","model":"pi-runner/local","prompt":"SourceField 强度规则","dbm":-10}}' \
+            | grep -q '"singleRound":true'

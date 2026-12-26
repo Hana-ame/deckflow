@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  createInitialGraph,
+  dbmInfo,
+  enforceDegrees,
+  normalizeDbm,
+  recallFacts,
+  upsertFact,
+} from '../src/engine/sourceField.ts';
+import type { FieldGraph, FieldNode } from '../src/engine/sourceField.ts';
+import { runAgentLocally } from '../src/engine/localRunner.ts';
+
+test('initial graph: one text, one agent, latent edge hidden by default in UI', () => {
+  const graph = createInitialGraph();
+  assert.equal(graph.nodes.length, 2);
+  assert.equal(graph.nodes.filter((node) => node.type === 'text').length, 1);
+  assert.equal(graph.nodes.filter((node) => node.type === 'agent').length, 1);
+  assert.equal(graph.edges.length, 1);
+  const edge = graph.edges[0];
+  const from = graph.nodes.find((node) => node.id === edge.from);
+  const to = graph.nodes.find((node) => node.id === edge.to);
+  assert.equal(from?.type, 'text');
+  assert.equal(to?.type, 'agent');
+});
+
+test('dBm mapping: 0 strict, negative widens recall and degree limits', () => {
+  assert.equal(normalizeDbm(5), 0);
+  assert.equal(normalizeDbm(-5), -10);
+  assert.equal(normalizeDbm(-29), -30);
+  assert.deepEqual(
+    [0, -10, -20, -30].map((value) => {
+      const info = dbmInfo(value);
+      return [info.recallLimit, info.hops, info.degreeLimit];
+    }),
+    [
+      [1, 1, 2],
+      [3, 1, 4],
+      [5, 2, 6],
+      [7, 2, 8],
+    ]
+  );
+});
+
+test('recall respects dBm limits and only emits text -> agent edges', () => {
+  let graph = createInitialGraph();
+  for (let index = 1; index <= 6; index += 1) {
+    graph = upsertFact(graph, {
+      text: `事实 ${index}：SourceField 的 dBm 强度规则与事实召回。`,
+      dbm: -10,
+    }).graph;
+  }
+
+  const atMinus10 = recallFacts(graph, {
+    agentId: 'agent-seed',
+    query: 'dBm 强度规则 事实',
+    dbm: -10,
+  });
+  assert.equal(atMinus10.limit, 3);
+  assert.equal(atMinus10.facts.length, 3);
+
+  const atZero = recallFacts(graph, {
+    agentId: 'agent-seed',
+    query: 'dBm 强度规则 事实',
+    dbm: 0,
+  });
+  assert.equal(atZero.limit, 1);
+  assert.equal(atZero.facts.length, 1);
+
+  for (const edge of atMinus10.graph.edges) {
+    const from = atMinus10.graph.nodes.find((node) => node.id === edge.from);
+    const to = atMinus10.graph.nodes.find((node) => node.id === edge.to);
+    assert.equal(from?.type, 'text');
+    assert.equal(to?.type, 'agent');
+  }
+});
+
+test('agent in-degree overflow inserts an isolation relay agent + relay fact', () => {
+  const graph = createInitialGraph();
+  for (let index = 1; index <= 4; index += 1) {
+    const node: FieldNode = {
+      id: `text-fit-${index}`,
+      type: 'text',
+      x: 80 * index,
+      y: 520,
+      text: `待隔离事实 ${index}`,
+      dbm: 0,
+      origin: 'user',
+      createdAt: index,
+    };
+    graph.nodes.push(node);
+    graph.edges.push({
+      id: `edge-fit-${index}`,
+      from: node.id,
+      to: 'agent-seed',
+      dbm: 0,
+    });
+  }
+  assert.equal(graph.edges.filter((edge) => edge.to === 'agent-seed').length, 5);
+
+  const enforced = enforceDegrees(graph, 0);
+  const targetIncoming = enforced.graph.edges.filter(
+    (edge) => edge.to === 'agent-seed'
+  );
+  assert.ok(targetIncoming.length <= 2, `target degree ${targetIncoming.length}`);
+  assert.ok(
+    enforced.insertedNodeIds.some((id) => id.startsWith('agent-relay')),
+    'expected relay agent'
+  );
+  assert.ok(
+    enforced.insertedNodeIds.some((id) => id.startsWith('text-relay')),
+    'expected relay fact'
+  );
+  for (const edge of enforced.graph.edges) {
+    const from = enforced.graph.nodes.find((node) => node.id === edge.from);
+    const to = enforced.graph.nodes.find((node) => node.id === edge.to);
+    assert.equal(from?.type, 'text');
+    assert.equal(to?.type, 'agent');
+  }
+});
+
+test('text out-degree overflow clones a mirror fact source', () => {
+  const graph: FieldGraph = createInitialGraph();
+  for (let index = 1; index <= 3; index += 1) {
+    const agentId = `agent-extra-${index}`;
+    graph.nodes.push({
+      id: agentId,
+      type: 'agent',
+      x: 610,
+      y: 420 + index * 180,
+      model: 'pi-runner/local',
+      prompt: '测试',
+      dbm: 0,
+      origin: 'user',
+      createdAt: index,
+    });
+    graph.edges.push({
+      id: `edge-out-${index}`,
+      from: 'text-seed',
+      to: agentId,
+      dbm: 0,
+    });
+  }
+  assert.equal(graph.edges.filter((edge) => edge.from === 'text-seed').length, 4);
+
+  const enforced = enforceDegrees(graph, 0);
+  assert.ok(
+    enforced.insertedNodeIds.some((id) => id.startsWith('text-mirror')),
+    'expected mirror text fact source'
+  );
+  assert.ok(
+    enforced.graph.edges.filter((edge) => edge.from === 'text-seed').length <= 2
+  );
+  for (const edge of enforced.graph.edges) {
+    const from = enforced.graph.nodes.find((node) => node.id === edge.from);
+    const to = enforced.graph.nodes.find((node) => node.id === edge.to);
+    assert.equal(from?.type, 'text');
+    assert.equal(to?.type, 'agent');
+  }
+});
+
+test('local static fallback mirrors pi-runner single-round semantics', () => {
+  const { result, graph } = runAgentLocally(createInitialGraph(), {
+    agentId: 'agent-seed',
+    model: 'test/local',
+    prompt: 'SourceField 的强度规则是什么？',
+    dbm: -10,
+  });
+  assert.equal(result.singleRound, true);
+  assert.equal(result.toolCalls.length, 1);
+  assert.equal(result.toolCalls[0].tool, 'recall_facts');
+  assert.ok(result.facts.length <= result.recallLimit);
+  assert.match(result.answer, /test\/local/);
+  assert.equal(graph.version, 1);
+});

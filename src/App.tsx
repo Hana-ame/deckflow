@@ -1,1100 +1,1173 @@
-import { AlertCircle, CheckCircle2, Layers, Plus, Sparkles } from 'lucide-react';
-import type { DragEvent, MouseEvent, PointerEvent, WheelEvent } from 'react';
 import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import { CanvasToolbar } from './components/CanvasToolbar';
-import { ConnectionsLayer } from './components/ConnectionsLayer';
-import { InspectorPanel } from './components/InspectorPanel';
-import { Minimap } from './components/Minimap';
-import { NodeCard } from './components/NodeCard';
-import { NodeLibrarySidebar } from './components/NodeLibrarySidebar';
-import { QuickAddMenu } from './components/QuickAddMenu';
-import { TopBar } from './components/TopBar';
-import {
-  getDefaultParamsForNode,
-  NODE_DEFINITION_MAP,
-} from './data/nodeRegistry';
-import { cloneGraph, createEmptyGraph, WORKFLOW_PRESETS } from './data/presets';
-import { executeWorkflowLive } from './engine/canvasProcessor';
-import {
-  canConnectPorts,
-  computeAutoLayout,
-  createHistoryState,
-  pushHistory,
-  redoHistory,
-  undoHistory,
-} from './engine/graphEngine';
+  Activity,
+  Bot,
+  Check,
+  Copy,
+  FileText,
+  Loader2,
+  Play,
+  Plus,
+  Radio,
+  RotateCcw,
+  Terminal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {
-  ConnectionDraft,
-  NodeExecutionResult,
-  PortAnchorMap,
-  PortType,
-  ViewportState,
-  WorkflowEdge,
-  WorkflowGraph,
-  WorkflowNode,
-} from './types/workflow';
+  MouseEvent as ReactMouseEvent,
+  PointerEvent as ReactPointerEvent,
+  WheelEvent as ReactWheelEvent,
+} from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  addManualNode,
+  cloneGraph,
+  createInitialGraph,
+  dbmInfo,
+  graphStats,
+  isFieldGraph,
+  normalizeDbm,
+} from './engine/sourceField';
+import { runAgentLocally } from './engine/localRunner';
+import type {
+  FieldEdge,
+  FieldGraph,
+  FieldNode,
+  RecalledFact,
+} from './engine/sourceField';
 
-const STORAGE_KEY = 'flowdeck.workflow.v1';
+const STORAGE_KEY = 'sourcefield.graph.v2';
+const TEXT_WIDTH = 348;
+const AGENT_WIDTH = 392;
+const TEXT_PORT_Y = 118;
+const AGENT_PORT_Y = 124;
+const DBM_OPTIONS = [0, -10, -20, -30, -40];
 
-interface ToastMessage {
+interface ToolCallLog {
+  tool: string;
+  arguments: Record<string, unknown>;
+  returned: number;
+  limit: number;
+  addedEdges: number;
+  updatedEdges: number;
+  isolatedNodeIds: string[];
+}
+
+interface AgentRunResult {
+  agentId: string;
+  model: string;
+  prompt: string;
+  dbm: number;
+  singleRound: boolean;
+  answer: string;
+  facts: RecalledFact[];
+  recallLimit: number;
+  degreeLimit: number;
+  isolatedNodeIds: string[];
+  toolCalls: ToolCallLog[];
+}
+
+interface ToastState {
   id: number;
   kind: 'info' | 'error';
   text: string;
 }
 
-function loadInitialGraph(): { graph: WorkflowGraph; presetId: string } {
+function loadInitialGraph(): FieldGraph {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as WorkflowGraph;
-      if (parsed && Array.isArray(parsed.nodes) && Array.isArray(parsed.edges)) {
-        const matchedPreset = WORKFLOW_PRESETS.find((p) => p.id === parsed.id);
-        return {
-          graph: parsed,
-          presetId:
-            parsed.nodes.length === 0
-              ? 'empty'
-              : matchedPreset
-                ? matchedPreset.id
-                : 'custom',
-        };
+      const parsed = JSON.parse(raw) as unknown;
+      if (isFieldGraph(parsed) && parsed.nodes.length > 0) {
+        return cloneGraph(parsed);
       }
     }
   } catch {
-    // Fall back to default preset if storage is unreadable
+    // Ignore broken localStorage and start fresh.
   }
+  return createInitialGraph();
+}
+
+function dbmColor(dbm: number): string {
+  if (dbm === 0) return '#38bdf8';
+  if (dbm >= -10) return '#a78bfa';
+  if (dbm >= -20) return '#fbbf24';
+  return '#f472b6';
+}
+
+function originLabel(origin?: FieldNode['origin']): string | null {
+  if (origin === 'relay') return '自动隔离中继';
+  if (origin === 'mirror') return '自动复制事实源';
+  return null;
+}
+
+function truncateText(text: string, maxLength: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, maxLength - 1)}…`;
+}
+
+function edgePath(source: FieldNode, target: FieldNode): {
+  d: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  labelX: number;
+  labelY: number;
+} {
+  const x1 = source.x + TEXT_WIDTH;
+  const y1 = source.y + TEXT_PORT_Y;
+  const x2 = target.x;
+  const y2 = target.y + AGENT_PORT_Y;
+  const bend = Math.max(70, Math.abs(x2 - x1) * 0.42);
   return {
-    graph: cloneGraph(WORKFLOW_PRESETS[0].graph),
-    presetId: WORKFLOW_PRESETS[0].id,
+    d: `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`,
+    x1,
+    y1,
+    x2,
+    y2,
+    labelX: (x1 + x2) / 2,
+    labelY: (y1 + y2) / 2 - 10,
   };
 }
 
 export default function App() {
-  const initial = useMemo(() => loadInitialGraph(), []);
-
-  const [history, setHistory] = useState(() => createHistoryState(initial.graph));
-  const graph = history.present;
-
-  const [activePresetId, setActivePresetId] = useState<string>(initial.presetId);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-
-  const [viewport, setViewport] = useState<ViewportState>({ x: 40, y: 36, zoom: 0.85 });
-  const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
-  const [anchors, setAnchors] = useState<PortAnchorMap>({});
-
-  const [isExecuting, setIsExecuting] = useState(false);
-  const [executingNodeId, setExecutingNodeId] = useState<string | null>(null);
-  const [executionMap, setExecutionMap] = useState<Record<string, NodeExecutionResult>>({});
-  const [lastRunMs, setLastRunMs] = useState<number | null>(null);
-  const [autoRun, setAutoRun] = useState(true);
-
-  const [draft, setDraft] = useState<ConnectionDraft | null>(null);
-  const [quickAdd, setQuickAdd] = useState<{
-    screenX: number;
-    screenY: number;
-    worldX: number;
-    worldY: number;
-  } | null>(null);
-  const [toast, setToast] = useState<ToastMessage | null>(null);
-
-  const canvasRef = useRef<HTMLDivElement>(null);
-  const viewportRef = useRef(viewport);
-  viewportRef.current = viewport;
-
+  const initialGraph = useMemo(() => loadInitialGraph(), []);
+  const [graph, setGraph] = useState<FieldGraph>(initialGraph);
   const graphRef = useRef(graph);
   graphRef.current = graph;
 
-  const executionRunIdRef = useRef(0);
-  const hasFittedInitiallyRef = useRef(false);
+  const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
+  const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const hasFittedRef = useRef(false);
 
-  const showToast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
-    const id = Date.now();
-    setToast({ id, kind, text });
-    window.setTimeout(() => {
-      setToast((curr) => (curr?.id === id ? null : curr));
-    }, 3000);
-  }, []);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    initialGraph.nodes.find((node) => node.type === 'agent')?.id ?? null
+  );
+  const [dbm, setDbm] = useState(-10);
+  const [apiOnline, setApiOnline] = useState<boolean | null>(null);
+  const [runningAgentId, setRunningAgentId] = useState<string | null>(null);
+  const [agentResults, setAgentResults] = useState<Record<string, AgentRunResult>>({});
+  const [lastRun, setLastRun] = useState<AgentRunResult | null>(null);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [mcpTools, setMcpTools] = useState<Array<{ name: string; description: string }>>([]);
+  const [copied, setCopied] = useState<string | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
 
-  // Persist workflow graph to localStorage
+  const stats = useMemo(() => graphStats(graph), [graph]);
+  const dbmMeta = useMemo(() => dbmInfo(dbm), [dbm]);
+
+  const showToast = useCallback(
+    (text: string, kind: ToastState['kind'] = 'info') => {
+      setToast({ id: Date.now(), kind, text });
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => {
+      setToast((current) => (current?.id === toast.id ? null : current));
+    }, 3600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  // Persist locally and best-effort sync the server-side graph used by MCP.
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(graph));
     } catch {
-      // Ignore quota errors on very large custom uploaded images
+      // Ignore storage quota errors.
     }
-  }, [graph]);
+    // Already detected static hosting: no point posting to a missing API.
+    if (apiOnline === false) return;
+    const timer = window.setTimeout(() => {
+      fetch('/api/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ graph }),
+      })
+        .then(async (response) => {
+          const data = await response.json();
+          setApiOnline(Boolean(response.ok && data?.ok));
+        })
+        .catch(() => {
+          // Static hosting (e.g. GitHub Pages): runs fall back to the local runner.
+          setApiOnline(false);
+        });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [graph, apiOnline]);
 
-  // Measure canvas container dimensions via ResizeObserver
   useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
-    const updateSize = () => {
+    const update = () => {
       const rect = el.getBoundingClientRect();
       setCanvasSize({ width: rect.width, height: rect.height });
     };
-    updateSize();
-    const ro = new ResizeObserver(updateSize);
-    ro.observe(el);
-    return () => ro.disconnect();
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, []);
 
-  // Fit view to encompass all nodes nicely with padding
-  const fitViewToGraph = useCallback((targetGraph: WorkflowGraph) => {
+  const centerGraph = useCallback((target: FieldGraph) => {
     const el = canvasRef.current;
-    if (!el) return;
+    if (!el || target.nodes.length === 0) return;
     const rect = el.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
-
-    if (targetGraph.nodes.length === 0) {
-      setViewport({ x: 0, y: 0, zoom: 1 });
-      return;
-    }
 
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-
-    for (const node of targetGraph.nodes) {
-      const def = NODE_DEFINITION_MAP[node.type];
-      const w = def?.width ?? 252;
-      const h = node.collapsed
-        ? 76
-        : node.type === 'text_overlay'
-          ? 400
-          : node.type === 'color_grade'
-            ? 380
-            : node.type === 'image_source' || node.type === 'image_preview'
-              ? 360
-              : node.type === 'data_inspector' || node.type === 'color_palette'
-                ? 300
-                : 220;
+    for (const node of target.nodes) {
+      const width = node.type === 'text' ? TEXT_WIDTH : AGENT_WIDTH;
+      const height = node.type === 'text' ? 330 : 390;
       minX = Math.min(minX, node.x);
       minY = Math.min(minY, node.y);
-      maxX = Math.max(maxX, node.x + w);
-      maxY = Math.max(maxY, node.y + h);
+      maxX = Math.max(maxX, node.x + width);
+      maxY = Math.max(maxY, node.y + height);
     }
-
-    const padX = 36;
-    const padTop = 28;
-    const padBottom = 84; // clearance for bottom toolbar & minimap
-    const availW = Math.max(200, rect.width - padX * 2);
-    const availH = Math.max(200, rect.height - padTop - padBottom);
-    const contentW = Math.max(260, maxX - minX);
-    const contentH = Math.max(200, maxY - minY);
-
-    const nextZoom = Math.max(0.48, Math.min(1.0, Math.min(availW / contentW, availH / contentH)));
-    const x = padX + (availW - contentW * nextZoom) / 2 - minX * nextZoom;
-    const y = padTop + (availH - contentH * nextZoom) / 2 - minY * nextZoom;
-
-    setViewport({ x: Math.round(x), y: Math.round(y), zoom: Number(nextZoom.toFixed(3)) });
-  }, []);
-
-  // Auto-fit once container size is known on first mount
-  useEffect(() => {
-    if (!hasFittedInitiallyRef.current && canvasSize.width > 0 && canvasSize.height > 0) {
-      hasFittedInitiallyRef.current = true;
-      fitViewToGraph(graphRef.current);
-    }
-  }, [canvasSize.width, canvasSize.height, fitViewToGraph]);
-
-  // Measure port anchor centers in canvas world coordinates
-  const measureAnchors = useCallback(() => {
-    const container = canvasRef.current;
-    if (!container) return;
-    const containerRect = container.getBoundingClientRect();
-    const { x: vx, y: vy, zoom } = viewportRef.current;
-    if (zoom <= 0) return;
-
-    const portEls = container.querySelectorAll<HTMLElement>('[data-port-anchor]');
-    const nextAnchors: PortAnchorMap = {};
-
-    portEls.forEach((el) => {
-      const key = el.dataset.portAnchor;
-      if (!key) return;
-      const r = el.getBoundingClientRect();
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      nextAnchors[key] = {
-        x: (cx - containerRect.left - vx) / zoom,
-        y: (cy - containerRect.top - vy) / zoom,
-      };
+    const contentW = Math.max(300, maxX - minX);
+    const contentH = Math.max(260, maxY - minY);
+    const topSafe = 74;
+    const availW = Math.max(320, rect.width - 80);
+    const availH = Math.max(280, rect.height - topSafe - 70);
+    const zoom = Math.max(
+      0.55,
+      Math.min(1, Math.min(availW / contentW, availH / contentH))
+    );
+    const x = 40 + (availW - contentW * zoom) / 2 - minX * zoom;
+    const y = topSafe + (availH - contentH * zoom) / 2 - minY * zoom;
+    setViewport({
+      x: Math.round(x),
+      y: Math.round(y),
+      zoom: Number(zoom.toFixed(3)),
     });
-
-    setAnchors(nextAnchors);
   }, []);
 
-  useLayoutEffect(() => {
-    measureAnchors();
-    const raf = requestAnimationFrame(measureAnchors);
-    return () => cancelAnimationFrame(raf);
-  }, [graph.nodes, graph.edges, canvasSize.width, canvasSize.height, viewport.zoom, measureAnchors]);
+  useEffect(() => {
+    if (
+      !hasFittedRef.current &&
+      canvasSize.width > 0 &&
+      canvasSize.height > 0 &&
+      graphRef.current.nodes.length > 0
+    ) {
+      hasFittedRef.current = true;
+      centerGraph(graphRef.current);
+    }
+  }, [canvasSize.width, canvasSize.height, centerGraph]);
 
-  // Execute workflow graph live
-  const runWorkflow = useCallback(
-    async (targetGraph: WorkflowGraph, visualStepDelayMs = 45) => {
-      const runId = ++executionRunIdRef.current;
-      if (targetGraph.nodes.length === 0) {
-        setExecutionMap({});
-        setLastRunMs(0);
-        return;
-      }
+  useEffect(() => {
+    if (!mcpOpen) return;
+    const fallbackTools = [
+      { name: 'recall_facts', description: '按 dBm 为 agent 召回事实并写回潜线' },
+      { name: 'upsert_fact', description: '新增基础事实文本框' },
+      { name: 'list_connections', description: '列出 text → agent 连线' },
+      { name: 'get_graph', description: '返回完整图数据' },
+    ];
+    if (apiOnline === false) {
+      setMcpTools(fallbackTools);
+      return;
+    }
+    fetch('/api/mcp/tools')
+      .then((res) => res.json())
+      .then((data) => {
+        if (data?.ok && Array.isArray(data.tools)) setMcpTools(data.tools);
+        else setMcpTools(fallbackTools);
+      })
+      .catch(() => {
+        setMcpTools(fallbackTools);
+      });
+  }, [mcpOpen, apiOnline]);
 
-      setIsExecuting(true);
-      const startedAt = performance.now();
+  const updateNode = useCallback((nodeId: string, patch: Partial<FieldNode>) => {
+    setGraph((current) => ({
+      ...current,
+      nodes: current.nodes.map((node) =>
+        node.id === nodeId ? { ...node, ...patch } : node
+      ),
+    }));
+  }, []);
 
-      try {
-        const finalMap = await executeWorkflowLive(
-          targetGraph,
-          {
-            onNodeStart: (nodeId) => {
-              if (executionRunIdRef.current === runId) {
-                setExecutingNodeId(nodeId);
-              }
-            },
-            onNodeFinish: (result) => {
-              if (executionRunIdRef.current === runId) {
-                setExecutionMap((prev) => ({ ...prev, [result.nodeId]: result }));
-              }
-            },
-          },
-          visualStepDelayMs
-        );
+  const deleteNode = useCallback((nodeId: string) => {
+    setGraph((current) => ({
+      ...current,
+      nodes: current.nodes.filter((node) => node.id !== nodeId),
+      edges: current.edges.filter(
+        (edge) => edge.from !== nodeId && edge.to !== nodeId
+      ),
+    }));
+    setHoveredNodeId((current) => (current === nodeId ? null : current));
+    setSelectedNodeId((current) => (current === nodeId ? null : current));
+    setAgentResults((current) => {
+      const next = { ...current };
+      delete next[nodeId];
+      return next;
+    });
+  }, []);
 
-        if (executionRunIdRef.current === runId) {
-          setExecutionMap(finalMap);
-          setLastRunMs(Math.max(1, Math.round(performance.now() - startedAt)));
-        }
-      } catch (err) {
-        if (executionRunIdRef.current === runId) {
-          showToast(
-            err instanceof Error ? err.message : '工作流执行失败',
-            'error'
-          );
-        }
-      } finally {
-        if (executionRunIdRef.current === runId) {
-          setExecutingNodeId(null);
-          setIsExecuting(false);
-        }
-      }
+  const handleAddNode = useCallback(
+    (type: 'text' | 'agent') => {
+      const { graph: next, node } = addManualNode(graphRef.current, type);
+      graphRef.current = next;
+      setGraph(next);
+      setSelectedNodeId(node.id);
+      showToast(type === 'text' ? '已新增一个基础事实文本框' : '已新增一个代理点');
     },
     [showToast]
   );
 
-  // Trigger initial & auto-run execution whenever structure or params change
-  const executionSignature = useMemo(
-    () =>
-      JSON.stringify({
-        nodes: graph.nodes.map((n) => ({
-          id: n.id,
-          type: n.type,
-          params: n.params,
-          bypassed: !!n.bypassed,
-        })),
-        edges: graph.edges,
-      }),
-    [graph.nodes, graph.edges]
-  );
+  const handleReset = useCallback(() => {
+    const fresh = createInitialGraph();
+    graphRef.current = fresh;
+    setGraph(fresh);
+    setAgentResults({});
+    setLastRun(null);
+    setHoveredNodeId(null);
+    setSelectedNodeId(fresh.nodes.find((node) => node.type === 'agent')?.id ?? null);
+    window.requestAnimationFrame(() => centerGraph(fresh));
+    showToast('已重置为初始画布：1 个文本框 + 1 个 agent 框');
+  }, [centerGraph, showToast]);
 
-  const initialRunDoneRef = useRef(false);
-  useEffect(() => {
-    if (!initialRunDoneRef.current) {
-      initialRunDoneRef.current = true;
-      void runWorkflow(graphRef.current, 0);
-      return;
-    }
-    if (!autoRun) return;
-    const timer = window.setTimeout(() => {
-      void runWorkflow(graphRef.current, 0);
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [executionSignature, autoRun, runWorkflow]);
+  const beginDrag = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>, node: FieldNode) => {
+      if (event.button !== 0) return;
+      event.stopPropagation();
+      event.preventDefault();
+      setSelectedNodeId(node.id);
+      const startClientX = event.clientX;
+      const startClientY = event.clientY;
+      const startX = node.x;
+      const startY = node.y;
+      const zoom = viewport.zoom;
 
-  // --- Graph Mutation Helpers ---
-
-  const commitGraph = useCallback((updater: (prev: WorkflowGraph) => WorkflowGraph) => {
-    setHistory((prev) => pushHistory(prev, updater(prev.present)));
-  }, []);
-
-  const updateGraphSilent = useCallback((updater: (prev: WorkflowGraph) => WorkflowGraph) => {
-    setHistory((prev) => ({ ...prev, present: updater(prev.present) }));
-  }, []);
-
-  const handleSelectPreset = useCallback(
-    (presetId: string) => {
-      const preset = WORKFLOW_PRESETS.find((p) => p.id === presetId);
-      if (!preset) return;
-      const cloned = cloneGraph(preset.graph);
-      setHistory(createHistoryState(cloned));
-      setActivePresetId(preset.id);
-      setSelectedNodeId(null);
-      setSelectedEdgeId(null);
-      setExecutionMap({});
-      setQuickAdd(null);
-      requestAnimationFrame(() => fitViewToGraph(cloned));
-      void runWorkflow(cloned, 25);
-    },
-    [fitViewToGraph, runWorkflow]
-  );
-
-  const handleCreateEmpty = useCallback(() => {
-    const empty = createEmptyGraph();
-    setHistory(createHistoryState(empty));
-    setActivePresetId('empty');
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
-    setExecutionMap({});
-    setLastRunMs(null);
-    setViewport({ x: 0, y: 0, zoom: 1 });
-  }, []);
-
-  const addNodeAt = useCallback(
-    (nodeType: string, worldX?: number, worldY?: number) => {
-      const def = NODE_DEFINITION_MAP[nodeType];
-      if (!def) return;
-
-      const el = canvasRef.current;
-      const rect = el?.getBoundingClientRect();
-      const { x: vx, y: vy, zoom } = viewportRef.current;
-
-      const centerWorldX =
-        worldX ??
-        (rect ? (rect.width / 2 - vx) / zoom - (def.width ?? 250) / 2 : 240);
-      const centerWorldY =
-        worldY ?? (rect ? (rect.height / 2 - vy) / zoom - 110 : 180);
-
-      // Slight stagger so consecutive clicks don't stack directly on top of each other
-      const jitter = (graphRef.current.nodes.length % 5) * 22;
-      const newNode: WorkflowNode = {
-        id: `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        type: nodeType,
-        x: Math.round(centerWorldX + (worldX === undefined ? jitter : 0)),
-        y: Math.round(centerWorldY + (worldY === undefined ? jitter : 0)),
-        params: getDefaultParamsForNode(nodeType),
-      };
-
-      commitGraph((prev) => ({
-        ...prev,
-        nodes: [...prev.nodes, newNode],
-      }));
-      setSelectedNodeId(newNode.id);
-      setSelectedEdgeId(null);
-      if (activePresetId === 'empty') setActivePresetId('custom');
-    },
-    [activePresetId, commitGraph]
-  );
-
-  const handleUpdateParam = useCallback(
-    (nodeId: string, key: string, value: string | number | boolean) => {
-      updateGraphSilent((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) =>
-          n.id === nodeId ? { ...n, params: { ...n.params, [key]: value } } : n
-        ),
-      }));
-    },
-    [updateGraphSilent]
-  );
-
-  const handleUpdateNodeLabel = useCallback(
-    (nodeId: string, label: string) => {
-      updateGraphSilent((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) => (n.id === nodeId ? { ...n, label } : n)),
-      }));
-    },
-    [updateGraphSilent]
-  );
-
-  const handleResetNodeParams = useCallback(
-    (nodeId: string) => {
-      commitGraph((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) =>
-          n.id === nodeId ? { ...n, params: getDefaultParamsForNode(n.type) } : n
-        ),
-      }));
-      showToast('已重置节点参数为默认值');
-    },
-    [commitGraph, showToast]
-  );
-
-  const handleToggleCollapse = useCallback(
-    (nodeId: string) => {
-      commitGraph((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) =>
-          n.id === nodeId ? { ...n, collapsed: !n.collapsed } : n
-        ),
-      }));
-    },
-    [commitGraph]
-  );
-
-  const handleToggleBypass = useCallback(
-    (nodeId: string) => {
-      commitGraph((prev) => ({
-        ...prev,
-        nodes: prev.nodes.map((n) =>
-          n.id === nodeId ? { ...n, bypassed: !n.bypassed } : n
-        ),
-      }));
-    },
-    [commitGraph]
-  );
-
-  const handleDuplicateNode = useCallback(
-    (nodeId: string) => {
-      const source = graphRef.current.nodes.find((n) => n.id === nodeId);
-      if (!source) return;
-      const copy: WorkflowNode = {
-        ...source,
-        id: `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        x: source.x + 36,
-        y: source.y + 36,
-        params: { ...source.params },
-      };
-      commitGraph((prev) => ({ ...prev, nodes: [...prev.nodes, copy] }));
-      setSelectedNodeId(copy.id);
-    },
-    [commitGraph]
-  );
-
-  const handleDeleteNode = useCallback(
-    (nodeId: string) => {
-      commitGraph((prev) => ({
-        ...prev,
-        nodes: prev.nodes.filter((n) => n.id !== nodeId),
-        edges: prev.edges.filter(
-          (e) => e.sourceNodeId !== nodeId && e.targetNodeId !== nodeId
-        ),
-      }));
-      setSelectedNodeId((curr) => (curr === nodeId ? null : curr));
-    },
-    [commitGraph]
-  );
-
-  const handleDeleteEdge = useCallback(
-    (edgeId: string) => {
-      commitGraph((prev) => ({
-        ...prev,
-        edges: prev.edges.filter((e) => e.id !== edgeId),
-      }));
-      setSelectedEdgeId((curr) => (curr === edgeId ? null : curr));
-    },
-    [commitGraph]
-  );
-
-  const handleAutoLayout = useCallback(() => {
-    if (graphRef.current.nodes.length === 0) return;
-    const laidOutNodes = computeAutoLayout(
-      graphRef.current.nodes,
-      graphRef.current.edges
-    );
-    const nextGraph = { ...graphRef.current, nodes: laidOutNodes };
-    commitGraph(() => nextGraph);
-    requestAnimationFrame(() => fitViewToGraph(nextGraph));
-    showToast('已按数据流拓扑自动整理卡片布局');
-  }, [commitGraph, fitViewToGraph, showToast]);
-
-  // --- Pointer Interactions: Dragging Nodes, Panning Canvas, Dragging Cables ---
-
-  const handleStartDragNode = useCallback(
-    (nodeId: string, e: PointerEvent<HTMLDivElement>) => {
-      if (e.button !== 0) return;
-      e.stopPropagation();
-      setSelectedNodeId(nodeId);
-      setSelectedEdgeId(null);
-      setQuickAdd(null);
-
-      const startClientX = e.clientX;
-      const startClientY = e.clientY;
-      const initialGraph = graphRef.current;
-      const targetNode = initialGraph.nodes.find((n) => n.id === nodeId);
-      if (!targetNode) return;
-
-      const startX = targetNode.x;
-      const startY = targetNode.y;
-      let moved = false;
-
-      const onMove = (ev: globalThis.PointerEvent) => {
-        const dx = (ev.clientX - startClientX) / viewportRef.current.zoom;
-        const dy = (ev.clientY - startClientY) / viewportRef.current.zoom;
-        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-
-        const nextX = Math.round((startX + dx) / 4) * 4;
-        const nextY = Math.round((startY + dy) / 4) * 4;
-
-        updateGraphSilent((prev) => ({
-          ...prev,
-          nodes: prev.nodes.map((n) =>
-            n.id === nodeId ? { ...n, x: nextX, y: nextY } : n
+      const onMove = (ev: PointerEvent) => {
+        const dx = (ev.clientX - startClientX) / zoom;
+        const dy = (ev.clientY - startClientY) / zoom;
+        setGraph((current) => ({
+          ...current,
+          nodes: current.nodes.map((item) =>
+            item.id === node.id
+              ? {
+                  ...item,
+                  x: Math.round(startX + dx),
+                  y: Math.round(startY + dy),
+                }
+              : item
           ),
         }));
       };
-
-      const onUp = () => {
+      const stop = () => {
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        if (moved) {
-          // Record pre-drag snapshot into history past for clean Undo
-          setHistory((prev) => ({
-            past: [...prev.past.slice(-39), initialGraph],
-            present: prev.present,
-            future: [],
-          }));
-        }
+        window.removeEventListener('pointerup', stop);
+        window.removeEventListener('pointercancel', stop);
       };
-
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointerup', stop);
+      window.addEventListener('pointercancel', stop);
     },
-    [updateGraphSilent]
+    [viewport.zoom]
   );
 
-  const handleCanvasPointerDown = useCallback((e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0 && e.button !== 1) return;
-    setSelectedNodeId(null);
-    setSelectedEdgeId(null);
-    setQuickAdd(null);
-
-    const startClientX = e.clientX;
-    const startClientY = e.clientY;
-    const startVx = viewportRef.current.x;
-    const startVy = viewportRef.current.y;
-
-    const onMove = (ev: globalThis.PointerEvent) => {
-      setViewport((prev) => ({
-        ...prev,
-        x: startVx + (ev.clientX - startClientX),
-        y: startVy + (ev.clientY - startClientY),
-      }));
-    };
-
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  }, []);
-
-  const handleCanvasWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const container = canvasRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const pointerX = e.clientX - rect.left;
-    const pointerY = e.clientY - rect.top;
-
-    setViewport((prev) => {
-      const factor = e.deltaY < 0 ? 1.09 : 0.92;
-      const nextZoom = Math.max(0.35, Math.min(1.75, prev.zoom * factor));
-      const worldX = (pointerX - prev.x) / prev.zoom;
-      const worldY = (pointerY - prev.y) / prev.zoom;
-      return {
-        zoom: Number(nextZoom.toFixed(3)),
-        x: pointerX - worldX * nextZoom,
-        y: pointerY - worldY * nextZoom,
-      };
-    });
-  }, []);
-
-  const handleStartConnect = useCallback(
-    (
-      nodeId: string,
-      portId: string,
-      direction: 'input' | 'output',
-      portType: PortType,
-      e: PointerEvent<HTMLButtonElement>
-    ) => {
-      if (e.button !== 0) return;
-      const container = canvasRef.current;
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      const { x: vx, y: vy, zoom } = viewportRef.current;
-
-      const anchorKey = `${nodeId}:${direction === 'output' ? 'out' : 'in'}:${portId}`;
-      const existingAnchor = anchors[anchorKey];
-      const startX =
-        existingAnchor?.x ?? (e.clientX - rect.left - vx) / zoom;
-      const startY =
-        existingAnchor?.y ?? (e.clientY - rect.top - vy) / zoom;
-
-      setDraft({
-        fromNodeId: nodeId,
-        fromPortId: portId,
-        fromDirection: direction,
-        portType,
-        startX,
-        startY,
-        currentX: startX,
-        currentY: startY,
-      });
-
-      const onMove = (ev: globalThis.PointerEvent) => {
-        const curRect = canvasRef.current?.getBoundingClientRect();
-        if (!curRect) return;
-        const vp = viewportRef.current;
-        const wx = (ev.clientX - curRect.left - vp.x) / vp.zoom;
-        const wy = (ev.clientY - curRect.top - vp.y) / vp.zoom;
-        setDraft((curr) =>
-          curr ? { ...curr, currentX: wx, currentY: wy } : null
-        );
-      };
-
-      const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
-        setDraft(null);
-      };
-
-      window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
-    },
-    [anchors]
-  );
-
-  const handleCompleteConnect = useCallback(
-    (targetNodeId: string, targetPortId: string, targetDirection: 'input' | 'output') => {
-      if (!draft) return;
-      if (draft.fromDirection === targetDirection) {
-        setDraft(null);
+  const runAgent = useCallback(
+    async (agent: FieldNode) => {
+      if (!agent.prompt?.trim()) {
+        showToast('请先填写 prompt，再运行这一轮', 'error');
         return;
       }
+      setRunningAgentId(agent.id);
+      try {
+        const input = {
+          agentId: agent.id,
+          model: agent.model?.trim() || 'pi-runner/local',
+          prompt: agent.prompt.trim(),
+          dbm: normalizeDbm(dbm),
+        };
 
-      const sourceNodeId =
-        draft.fromDirection === 'output' ? draft.fromNodeId : targetNodeId;
-      const sourcePortId =
-        draft.fromDirection === 'output' ? draft.fromPortId : targetPortId;
-      const destNodeId =
-        draft.fromDirection === 'output' ? targetNodeId : draft.fromNodeId;
-      const destPortId =
-        draft.fromDirection === 'output' ? targetPortId : draft.fromPortId;
-
-      const validation = canConnectPorts(
-        graphRef.current,
-        sourceNodeId,
-        sourcePortId,
-        destNodeId,
-        destPortId
-      );
-
-      if (!validation.valid) {
-        showToast(validation.reason ?? '无法建立连线', 'error');
-        setDraft(null);
-        return;
-      }
-
-      const newEdge: WorkflowEdge = {
-        id: `edge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        sourceNodeId,
-        sourcePortId,
-        targetNodeId: destNodeId,
-        targetPortId: destPortId,
-      };
-
-      // Replace any previous incoming cable on the same destination input port (ComfyUI behavior)
-      commitGraph((prev) => ({
-        ...prev,
-        edges: [
-          ...prev.edges.filter(
-            (e) => !(e.targetNodeId === destNodeId && e.targetPortId === destPortId)
-          ),
-          newEdge,
-        ],
-      }));
-      setDraft(null);
-    },
-    [commitGraph, draft, showToast]
-  );
-
-  // Drag-and-drop from Left Sidebar onto Canvas
-  const handleCanvasDragOver = useCallback((e: DragEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-  }, []);
-
-  const handleCanvasDrop = useCallback(
-    (e: DragEvent<HTMLDivElement>) => {
-      e.preventDefault();
-      const nodeType = e.dataTransfer.getData('application/x-flowdeck-node');
-      if (!nodeType || !canvasRef.current) return;
-      const rect = canvasRef.current.getBoundingClientRect();
-      const { x: vx, y: vy, zoom } = viewportRef.current;
-      const worldX = (e.clientX - rect.left - vx) / zoom - 120;
-      const worldY = (e.clientY - rect.top - vy) / zoom - 32;
-      addNodeAt(nodeType, worldX, worldY);
-    },
-    [addNodeAt]
-  );
-
-  // Double-click or Right-click empty canvas -> Quick Add Node Search Menu
-  const openQuickAddAtEvent = useCallback((e: MouseEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget) return;
-    e.preventDefault();
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const { x: vx, y: vy, zoom } = viewportRef.current;
-    setQuickAdd({
-      screenX: e.clientX,
-      screenY: e.clientY,
-      worldX: (e.clientX - rect.left - vx) / zoom,
-      worldY: (e.clientY - rect.top - vy) / zoom,
-    });
-  }, []);
-
-  // Import / Export Workflow JSON
-  const handleExportJson = useCallback(() => {
-    const blob = new Blob([JSON.stringify(graphRef.current, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${graphRef.current.id || 'flowdeck-workflow'}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('已导出工作流 JSON 文件');
-  }, [showToast]);
-
-  const handleImportJson = useCallback(
-    (file: File) => {
-      const reader = new FileReader();
-      reader.onload = () => {
+        let data: { ok?: boolean; result?: AgentRunResult; graph?: FieldGraph; error?: string } | null =
+          null;
+        let apiResponded = false;
         try {
-          const parsed = JSON.parse(String(reader.result)) as WorkflowGraph;
-          if (!parsed || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) {
-            throw new Error('JSON 缺少 nodes 或 edges 字段');
+          const response = await fetch('/fn/sourcefield/agent', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ graph: graphRef.current, input }),
+          });
+          const contentType = response.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            data = await response.json();
+            apiResponded = true;
           }
-          setHistory(createHistoryState(parsed));
-          setActivePresetId('custom');
-          setSelectedNodeId(null);
-          setSelectedEdgeId(null);
-          requestAnimationFrame(() => fitViewToGraph(parsed));
-          showToast(`已导入工作流「${parsed.name || file.name}」`);
         } catch {
-          showToast('导入失败：请选择有效的 FlowDeck 工作流 JSON 文件', 'error');
+          // Network unavailable on static hosting: fall through to local runner.
         }
-      };
-      reader.readAsText(file);
-    },
-    [fitViewToGraph, showToast]
-  );
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      const isEditingText =
-        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+        let nextGraph: FieldGraph;
+        let result: AgentRunResult;
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !isEditingText) {
-        e.preventDefault();
-        if (e.shiftKey) {
-          setHistory((prev) => redoHistory(prev));
+        if (apiResponded) {
+          if (!data?.ok) {
+            throw new Error(data?.error || '后端函数调用失败');
+          }
+          nextGraph = data.graph as FieldGraph;
+          result = data.result as AgentRunResult;
+          setApiOnline(true);
         } else {
-          setHistory((prev) => undoHistory(prev));
+          // GitHub Pages and other static hosts: same single-round semantics locally.
+          const local = runAgentLocally(graphRef.current, input);
+          nextGraph = local.graph;
+          result = local.result;
+          setApiOnline(false);
         }
-        return;
+
+        graphRef.current = nextGraph;
+        setGraph(nextGraph);
+        setAgentResults((current) => ({ ...current, [agent.id]: result }));
+        setLastRun(result);
+        const isolated = result.isolatedNodeIds?.length ?? 0;
+        showToast(
+          `${apiResponded ? '单轮运行完成' : '静态页本地回退'} · ${result.dbm} dBm · 召回 ${
+            result.facts?.length ?? 0
+          } 条` + (isolated > 0 ? ` · 自动插入 ${isolated} 个隔离框` : '')
+        );
+      } catch (error) {
+        showToast(`运行失败：${String(error)}`, 'error');
+      } finally {
+        setRunningAgentId(null);
       }
-
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y' && !isEditingText) {
-        e.preventDefault();
-        setHistory((prev) => redoHistory(prev));
-        return;
-      }
-
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && !isEditingText) {
-        if (selectedNodeId) {
-          e.preventDefault();
-          handleDuplicateNode(selectedNodeId);
-        }
-        return;
-      }
-
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !isEditingText) {
-        if (selectedNodeId) {
-          e.preventDefault();
-          handleDeleteNode(selectedNodeId);
-        } else if (selectedEdgeId) {
-          e.preventDefault();
-          handleDeleteEdge(selectedEdgeId);
-        }
-        return;
-      }
-
-      if (e.key === 'Escape') {
-        setQuickAdd(null);
-        setDraft(null);
-        setSelectedNodeId(null);
-        setSelectedEdgeId(null);
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    handleDeleteEdge,
-    handleDeleteNode,
-    handleDuplicateNode,
-    selectedEdgeId,
-    selectedNodeId,
-  ]);
-
-  // Precompute connected ports per node for instant port fill rendering
-  const portConnectionsByNode = useMemo(() => {
-    const inputs = new Map<string, Set<string>>();
-    const outputs = new Map<string, Set<string>>();
-    for (const edge of graph.edges) {
-      if (!outputs.has(edge.sourceNodeId)) outputs.set(edge.sourceNodeId, new Set());
-      outputs.get(edge.sourceNodeId)!.add(edge.sourcePortId);
-
-      if (!inputs.has(edge.targetNodeId)) inputs.set(edge.targetNodeId, new Set());
-      inputs.get(edge.targetNodeId)!.add(edge.targetPortId);
-    }
-    return { inputs, outputs };
-  }, [graph.edges]);
-
-  const selectedNode = useMemo(
-    () => graph.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [graph.nodes, selectedNodeId]
+    },
+    [dbm, showToast]
   );
 
-  const gridSpacing = Math.max(12, 24 * viewport.zoom);
+  const hoveredEdges = useMemo(() => {
+    if (!hoveredNodeId) return [] as FieldEdge[];
+    return graph.edges.filter(
+      (edge) => edge.from === hoveredNodeId || edge.to === hoveredNodeId
+    );
+  }, [graph.edges, hoveredNodeId]);
+
+  const relatedNodeIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const edge of hoveredEdges) {
+      ids.add(edge.from);
+      ids.add(edge.to);
+    }
+    return ids;
+  }, [hoveredEdges]);
+
+  // Background pan
+  const panRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    viewX: number;
+    viewY: number;
+  } | null>(null);
+
+  const onCanvasPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (
+      target.closest(
+        '[data-source-node],button,input,textarea,select,a,[data-overlay-panel]'
+      )
+    ) {
+      return;
+    }
+    panRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      viewX: viewport.x,
+      viewY: viewport.y,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onCanvasPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pan = panRef.current;
+    if (!pan) return;
+    setViewport((current) => ({
+      ...current,
+      x: pan.viewX + event.clientX - pan.startX,
+      y: pan.viewY + event.clientY - pan.startY,
+    }));
+  };
+
+  const stopPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (panRef.current && event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    panRef.current = null;
+  };
+
+  const onCanvasWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest('textarea')) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const pointerX = event.clientX - rect.left;
+    const pointerY = event.clientY - rect.top;
+    const factor = event.deltaY < 0 ? 1.08 : 0.92;
+    setViewport((current) => {
+      const zoom = Math.max(0.45, Math.min(1.7, current.zoom * factor));
+      const worldX = (pointerX - current.x) / current.zoom;
+      const worldY = (pointerY - current.y) / current.zoom;
+      return {
+        zoom: Number(zoom.toFixed(3)),
+        x: Math.round(pointerX - worldX * zoom),
+        y: Math.round(pointerY - worldY * zoom),
+      };
+    });
+  };
+
+  const copyText = async (label: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+      window.setTimeout(() => setCopied((current) => (current === label ? null : current)), 1600);
+    } catch {
+      showToast('复制失败，请手动选择文本复制', 'error');
+    }
+  };
+
+  const nodeById = useMemo(() => {
+    const map = new Map<string, FieldNode>();
+    for (const node of graph.nodes) map.set(node.id, node);
+    return map;
+  }, [graph.nodes]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0F1117] text-[#E6E9F0] overflow-hidden">
-      <TopBar
-        activePresetId={activePresetId}
-        isExecuting={isExecuting}
-        onSelectPreset={handleSelectPreset}
-        onCreateEmpty={handleCreateEmpty}
-        onRunWorkflow={() => void runWorkflow(graphRef.current, 60)}
-      />
+    <div className="h-screen w-screen overflow-hidden bg-[#0F1117] text-[#E6E9F0] flex flex-col">
+      {/* Top bar */}
+      <header className="relative z-40 h-[58px] shrink-0 border-b border-[#232836] bg-[#13161E]/95 backdrop-blur px-4 flex items-center justify-between gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="h-8 w-8 rounded-lg border border-sky-400/40 bg-sky-400/10 flex items-center justify-center text-sky-300 shrink-0">
+            <Radio size={17} strokeWidth={2.2} />
+          </div>
+          <div className="leading-none min-w-0">
+            <div className="flex items-baseline gap-2">
+              <span className="font-display text-[16px] font-bold tracking-tight text-[#F8FAFC] whitespace-nowrap">
+                源场
+              </span>
+              <span className="text-[10px] uppercase tracking-[0.18em] text-[#7C87A0] whitespace-nowrap">
+                SourceField
+              </span>
+            </div>
+            <p className="mt-1 text-[10px] text-[#6F7A90] whitespace-nowrap hidden sm:block">
+              极简事实画布 · hover 显线 · text → agent
+            </p>
+          </div>
+        </div>
 
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        <NodeLibrarySidebar
-          isOpen={sidebarOpen}
-          onToggleOpen={() => setSidebarOpen((v) => !v)}
-          onAddNode={(nodeType) => addNodeAt(nodeType)}
-        />
+        <div className="hidden lg:flex items-center gap-2 text-[11px] text-[#9AA5BA]">
+          <span className="rounded-full border border-[#293042] bg-[#171B25] px-2.5 py-1">
+            源点 {stats.texts}
+          </span>
+          <span className="rounded-full border border-[#293042] bg-[#171B25] px-2.5 py-1">
+            代理点 {stats.agents}
+          </span>
+          <span className="rounded-full border border-[#293042] bg-[#171B25] px-2.5 py-1">
+            潜线 {stats.edges}
+          </span>
+          <span className="rounded-full border border-sky-400/25 bg-sky-400/[0.07] px-2.5 py-1 text-sky-300">
+            {dbmMeta.label}
+          </span>
+          {apiOnline === false && (
+            <span
+              title="当前是静态页模式：运行会回退到浏览器本地单轮 runner；/mcp 与 /fn 需本地启动服务"
+              className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-amber-200"
+            >
+              静态页本地回退
+            </span>
+          )}
+        </div>
 
-        {/* Infinite Node Orchestration Canvas */}
-        <main
+        <div className="flex items-center gap-2 shrink-0">
+          <label className="hidden md:flex items-center gap-2 text-[11px] text-[#8E99AD]">
+            <span className="whitespace-nowrap">调阅强度</span>
+            <select
+              aria-label="调阅强度 dBm"
+              value={dbm}
+              onChange={(event) => setDbm(Number(event.target.value))}
+              className="rounded-md border border-[#2A3143] bg-[#171B25] px-2 py-1.5 text-[11px] text-[#E2E8F3] outline-none focus:border-sky-400/60"
+            >
+              {DBM_OPTIONS.map((option) => (
+                <option key={option} value={option}>
+                  {option} dBm
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={() => handleAddNode('text')}
+            className="rounded-md border border-[#2A3143] bg-[#171B25] hover:border-sky-400/50 hover:text-sky-200 px-2.5 py-1.5 text-[11px] text-[#C6CEDD] flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Plus size={13} /> 源点
+          </button>
+          <button
+            type="button"
+            onClick={() => handleAddNode('agent')}
+            className="rounded-md border border-[#2A3143] bg-[#171B25] hover:border-violet-400/50 hover:text-violet-200 px-2.5 py-1.5 text-[11px] text-[#C6CEDD] flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Plus size={13} /> 代理点
+          </button>
+          <button
+            type="button"
+            onClick={() => setMcpOpen(true)}
+            className="rounded-md border border-[#2A3143] bg-[#171B25] hover:border-sky-400/50 hover:text-sky-200 px-2.5 py-1.5 text-[11px] text-[#C6CEDD] flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <Terminal size={13} /> <span className="hidden sm:inline">MCP 接口</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => centerGraph(graphRef.current)}
+            title="适应画布"
+            className="rounded-md border border-[#2A3143] bg-[#171B25] hover:border-sky-400/50 hover:text-sky-200 px-2.5 py-1.5 text-[11px] text-[#C6CEDD] transition-colors cursor-pointer"
+          >
+            适应
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            title="重置画布"
+            className="rounded-md border border-[#2A3143] bg-[#171B25] hover:border-rose-400/50 hover:text-rose-200 px-2.5 py-1.5 text-[11px] text-[#C6CEDD] flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <RotateCcw size={13} /> <span className="hidden xl:inline">重置</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Canvas */}
+      <main className="relative flex-1 min-h-0 overflow-hidden">
+        <div
           ref={canvasRef}
-          data-testid="workflow-canvas"
-          data-node-count={graph.nodes.length}
-          data-edge-count={graph.edges.length}
-          onPointerDown={handleCanvasPointerDown}
-          onWheel={handleCanvasWheel}
-          onDragOver={handleCanvasDragOver}
-          onDrop={handleCanvasDrop}
-          onDoubleClick={openQuickAddAtEvent}
-          onContextMenu={openQuickAddAtEvent}
+          className="absolute inset-0 overflow-hidden cursor-grab active:cursor-grabbing"
           style={{
             backgroundImage:
-              'radial-gradient(circle, rgba(148, 163, 184, 0.16) 1px, transparent 1px)',
-            backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
-            backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+              'radial-gradient(circle at 1px 1px, rgba(148,163,184,0.16) 1px, transparent 0)',
+            backgroundSize: '24px 24px',
           }}
-          className="relative flex-1 min-w-0 h-full overflow-hidden bg-[#0D0F15] cursor-grab active:cursor-grabbing"
+          onPointerDown={onCanvasPointerDown}
+          onPointerMove={onCanvasPointerMove}
+          onPointerUp={stopPan}
+          onPointerCancel={stopPan}
+          onWheel={onCanvasWheel}
         >
-          {/* Transformed World Plane */}
           <div
+            className="absolute left-0 top-0 origin-top-left"
             style={{
-              transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`,
-              transformOrigin: '0 0',
+              transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
             }}
-            className="absolute inset-0 pointer-events-none"
           >
-            <ConnectionsLayer
-              nodes={graph.nodes}
-              edges={graph.edges}
-              anchors={anchors}
-              selectedEdgeId={selectedEdgeId}
-              activeNodeId={executingNodeId}
-              draft={draft}
-              onSelectEdge={(edgeId) => {
-                setSelectedEdgeId(edgeId);
-                setSelectedNodeId(null);
-              }}
-              onDeleteEdge={handleDeleteEdge}
-            />
+            {/* Hover-only latent edges */}
+            <svg
+              width="3200"
+              height="2200"
+              viewBox="0 0 3200 2200"
+              className="pointer-events-none absolute left-0 top-0 overflow-visible"
+              aria-hidden="true"
+            >
+              <defs>
+                {[0, -10, -20, -30].map((tick) => (
+                  <marker
+                    key={tick}
+                    id={`arrow-${tick}`}
+                    markerWidth="8"
+                    markerHeight="8"
+                    refX="7"
+                    refY="4"
+                    orient="auto"
+                    markerUnits="strokeWidth"
+                  >
+                    <path d="M 0 0 L 8 4 L 0 8 z" fill={dbmColor(tick)} />
+                  </marker>
+                ))}
+              </defs>
+              {hoveredEdges.map((edge) => {
+                const source = nodeById.get(edge.from);
+                const target = nodeById.get(edge.to);
+                if (!source || !target) return null;
+                const geometry = edgePath(source, target);
+                const color = dbmColor(edge.dbm);
+                const markerTick = edge.dbm <= -30 ? -30 : edge.dbm;
+                return (
+                  <g key={edge.id} data-latent-edge={edge.id}>
+                    <path
+                      d={geometry.d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth="2.4"
+                      strokeOpacity="0.22"
+                      strokeLinecap="round"
+                    />
+                    <path
+                      d={geometry.d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth="2.1"
+                      strokeDasharray="7 7"
+                      strokeLinecap="round"
+                      className="wire-flowing"
+                      markerEnd={`url(#arrow-${markerTick})`}
+                    />
+                    <circle cx={geometry.x1} cy={geometry.y1} r="4.5" fill={color} />
+                    <circle cx={geometry.x2} cy={geometry.y2} r="4.5" fill={color} />
+                    <g transform={`translate(${geometry.labelX}, ${geometry.labelY})`}>
+                      <rect
+                        x="-42"
+                        y="-12"
+                        width="84"
+                        height="24"
+                        rx="12"
+                        fill="#121620"
+                        stroke={color}
+                        strokeOpacity="0.55"
+                      />
+                      <text
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fill={color}
+                        fontSize="11"
+                        fontFamily="JetBrains Mono, ui-monospace, monospace"
+                      >
+                        {edge.dbm} dBm
+                      </text>
+                    </g>
+                  </g>
+                );
+              })}
+            </svg>
 
-            <div className="pointer-events-auto">
-              {graph.nodes.map((node) => (
-                <NodeCard
+            {graph.nodes.map((node) => {
+              const isHovered = hoveredNodeId === node.id;
+              const isRelated =
+                hoveredNodeId !== null && relatedNodeIds.has(node.id);
+              const isDimmed = hoveredNodeId !== null && !isRelated;
+              const isSelected = selectedNodeId === node.id;
+              const badge = originLabel(node.origin);
+
+              if (node.type === 'text') {
+                return (
+                  <div
+                    key={node.id}
+                    data-source-node={node.id}
+                    data-node-type="text"
+                    onMouseEnter={() => setHoveredNodeId(node.id)}
+                    onMouseLeave={() =>
+                      setHoveredNodeId((current) =>
+                        current === node.id ? null : current
+                      )
+                    }
+                    onPointerDown={(event) => {
+                      event.stopPropagation();
+                      setSelectedNodeId(node.id);
+                    }}
+                    className={`absolute rounded-2xl border bg-[#151923] shadow-[0_18px_50px_rgba(0,0,0,0.34)] transition-[opacity,border-color,box-shadow] duration-150 ${
+                      isSelected
+                        ? 'border-sky-400/80 shadow-[0_0_0_3px_rgba(56,189,248,0.14),0_18px_50px_rgba(0,0,0,0.4)]'
+                        : isHovered
+                          ? 'border-sky-400/60'
+                          : 'border-[#2A3143]'
+                    } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
+                    style={{
+                      left: node.x,
+                      top: node.y,
+                      width: TEXT_WIDTH,
+                    }}
+                  >
+                    <div
+                      onPointerDown={(event) => beginDrag(event, node)}
+                      className="flex items-center justify-between gap-2 border-b border-[#242B3B] px-4 py-3 cursor-move select-none"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="h-7 w-7 rounded-lg bg-sky-400/10 border border-sky-400/25 text-sky-300 flex items-center justify-center shrink-0">
+                          <FileText size={14} />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold text-[#E8EDF6]">源点</div>
+                          <div className="text-[10px] text-[#7F8AA0]">基础事实 · tools 可读</div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {badge && (
+                          <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[9px] text-amber-200 whitespace-nowrap">
+                            {badge}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          title="删除文本框"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            deleteNode(node.id);
+                          }}
+                          className="h-6 w-6 rounded-md text-[#7C879B] hover:text-rose-300 hover:bg-rose-400/10 flex items-center justify-center cursor-pointer"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="p-3.5">
+                      <textarea
+                        aria-label="基础事实"
+                        value={node.text ?? ''}
+                        onChange={(event) =>
+                          updateNode(node.id, { text: event.target.value })
+                        }
+                        rows={5}
+                        placeholder="写下一则基础事实…"
+                        className="w-full resize-y rounded-xl border border-[#2A3143] bg-[#10141C] px-3 py-2.5 text-[12px] leading-5 text-[#DCE4F1] outline-none placeholder:text-[#596376] focus:border-sky-400/55 focus:ring-2 focus:ring-sky-400/10"
+                      />
+                      <div className="mt-2.5 flex items-center justify-between text-[10px] text-[#6F7A90]">
+                        <span>{node.text?.trim().length ?? 0} 字符</span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                          事实出口
+                        </span>
+                      </div>
+                    </div>
+                    <span
+                      className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-sky-300 bg-[#0F1117]"
+                      style={{ right: -5, top: TEXT_PORT_Y - 5 }}
+                    />
+                  </div>
+                );
+              }
+
+              const result = agentResults[node.id];
+              const isRunning = runningAgentId === node.id;
+              return (
+                <div
                   key={node.id}
-                  node={node}
-                  isSelected={selectedNodeId === node.id}
-                  isExecutingNode={executingNodeId === node.id}
-                  executionResult={executionMap[node.id]}
-                  connectedInputs={
-                    portConnectionsByNode.inputs.get(node.id) ?? new Set()
+                  data-source-node={node.id}
+                  data-node-type="agent"
+                  onMouseEnter={() => setHoveredNodeId(node.id)}
+                  onMouseLeave={() =>
+                    setHoveredNodeId((current) =>
+                      current === node.id ? null : current
+                    )
                   }
-                  connectedOutputs={
-                    portConnectionsByNode.outputs.get(node.id) ?? new Set()
-                  }
-                  draggingPortType={draft?.portType ?? null}
-                  draggingFromDirection={draft?.fromDirection ?? null}
-                  onSelect={(id) => {
-                    setSelectedNodeId(id);
-                    setSelectedEdgeId(null);
+                  onPointerDown={(event) => {
+                    event.stopPropagation();
+                    setSelectedNodeId(node.id);
                   }}
-                  onStartDragNode={handleStartDragNode}
-                  onStartConnect={handleStartConnect}
-                  onCompleteConnect={handleCompleteConnect}
-                  onUpdateParam={handleUpdateParam}
-                  onToggleCollapse={handleToggleCollapse}
-                  onToggleBypass={handleToggleBypass}
-                  onDuplicate={handleDuplicateNode}
-                  onDelete={handleDeleteNode}
-                />
-              ))}
+                  className={`absolute rounded-2xl border bg-[#151923] shadow-[0_18px_50px_rgba(0,0,0,0.34)] transition-[opacity,border-color,box-shadow] duration-150 ${
+                    isSelected
+                      ? 'border-violet-400/80 shadow-[0_0_0_3px_rgba(167,139,250,0.14),0_18px_50px_rgba(0,0,0,0.4)]'
+                      : isHovered
+                        ? 'border-violet-400/60'
+                        : 'border-[#2A3143]'
+                  } ${isDimmed ? 'opacity-35' : 'opacity-100'}`}
+                  style={{
+                    left: node.x,
+                    top: node.y,
+                    width: AGENT_WIDTH,
+                  }}
+                >
+                  <div
+                    onPointerDown={(event) => beginDrag(event, node)}
+                    className="flex items-center justify-between gap-2 border-b border-[#242B3B] px-4 py-3 cursor-move select-none"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="h-7 w-7 rounded-lg bg-violet-400/10 border border-violet-400/25 text-violet-300 flex items-center justify-center shrink-0">
+                        <Bot size={15} />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold text-[#E8EDF6]">代理点</div>
+                        <div className="text-[10px] text-[#7F8AA0]">
+                          Agent · 单轮 prompt + tools
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {badge && (
+                        <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[9px] text-amber-200 whitespace-nowrap">
+                          {badge}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        title="删除代理点"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          deleteNode(node.id);
+                        }}
+                        className="h-6 w-6 rounded-md text-[#7C879B] hover:text-rose-300 hover:bg-rose-400/10 flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 space-y-3">
+                    <label className="block">
+                      <span className="mb-1.5 block text-[10px] uppercase tracking-[0.14em] text-[#7E899F]">
+                        模型
+                      </span>
+                      <input
+                        aria-label="模型"
+                        value={node.model ?? ''}
+                        onChange={(event) =>
+                          updateNode(node.id, { model: event.target.value })
+                        }
+                        placeholder="pi-runner/local"
+                        className="w-full rounded-xl border border-[#2A3143] bg-[#10141C] px-3 py-2 text-[12px] text-[#DCE4F1] outline-none placeholder:text-[#596376] focus:border-violet-400/55 focus:ring-2 focus:ring-violet-400/10"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1.5 block text-[10px] uppercase tracking-[0.14em] text-[#7E899F]">
+                        提示词（仅此一轮）
+                      </span>
+                      <textarea
+                        aria-label="提示词"
+                        value={node.prompt ?? ''}
+                        onChange={(event) =>
+                          updateNode(node.id, { prompt: event.target.value })
+                        }
+                        rows={3}
+                        placeholder="只写本轮 prompt，事实交给 tools 召回…"
+                        className="w-full resize-y rounded-xl border border-[#2A3143] bg-[#10141C] px-3 py-2.5 text-[12px] leading-5 text-[#DCE4F1] outline-none placeholder:text-[#596376] focus:border-violet-400/55 focus:ring-2 focus:ring-violet-400/10"
+                      />
+                    </label>
+
+                    <div className="flex items-center justify-between gap-3 pt-0.5">
+                      <div className="text-[10px] leading-4 text-[#6F7A90]">
+                        只用 prompt 跑一轮
+                        <br />
+                        调阅强度由顶部 dBm 控制
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isRunning || runningAgentId !== null}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void runAgent(node);
+                        }}
+                        className="rounded-lg border border-violet-400/40 bg-violet-400/15 hover:bg-violet-400/25 disabled:opacity-50 disabled:cursor-not-allowed px-3 py-2 text-[11px] font-medium text-violet-100 flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        {isRunning ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <Play size={13} fill="currentColor" />
+                        )}
+                        {isRunning ? '运行中…' : '运行一轮'}
+                      </button>
+                    </div>
+
+                    {result && (
+                      <div className="rounded-xl border border-[#2A3143] bg-[#10141C] p-3">
+                        <div className="mb-2 flex items-center justify-between gap-2 text-[10px] text-[#7F8AA0]">
+                          <span className="flex items-center gap-1.5 text-emerald-300">
+                            <Activity size={11} />
+                            最近一轮
+                          </span>
+                          <span className="font-mono-tabular">
+                            {result.dbm} dBm · 召回 {result.facts.length}/{result.recallLimit}
+                          </span>
+                        </div>
+                        <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-sans text-[11px] leading-5 text-[#CBD5E5]">
+                          {result.answer}
+                        </pre>
+                        <div className="mt-2 flex flex-wrap gap-1.5 text-[9px] text-[#8E99AD]">
+                          <span className="rounded-full border border-[#2A3143] px-2 py-0.5">
+                            tool: recall_facts ×{result.toolCalls.length}
+                          </span>
+                          <span className="rounded-full border border-[#2A3143] px-2 py-0.5">
+                            度数上限 {result.degreeLimit}
+                          </span>
+                          {result.isolatedNodeIds.length > 0 && (
+                            <span className="rounded-full border border-amber-400/35 bg-amber-400/10 px-2 py-0.5 text-amber-200">
+                              自动隔离 {result.isolatedNodeIds.length} 框
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <span
+                    className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-violet-300 bg-[#0F1117]"
+                    style={{ left: -5, top: AGENT_PORT_Y - 5 }}
+                  />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Bottom-left legend */}
+        <div className="pointer-events-none absolute bottom-4 left-4 z-30 max-w-[420px] rounded-xl border border-[#262D3D] bg-[#131720]/90 backdrop-blur px-3.5 py-2.5 text-[10px] leading-5 text-[#8490A6] shadow-xl">
+          <span className="text-[#C7D0E0]">默认隐藏全部潜线</span> · hover 任一框才高亮关联框并显示{' '}
+          <span className="text-sky-300">text → agent</span> 连线与 dBm。
+          <br />
+          0 dBm 最严（召回 {dbmInfo(0).recallLimit} 条 / 度数 {dbmInfo(0).degreeLimit}），
+          -10 dBm 放宽（召回 {dbmInfo(-10).recallLimit} 条 / 度数 {dbmInfo(-10).degreeLimit}）。
+          超度自动插入隔离中继。
+        </div>
+
+        {/* Hover hint */}
+        <div className="pointer-events-none absolute bottom-4 right-4 z-30 rounded-full border border-[#262D3D] bg-[#131720]/90 backdrop-blur px-3 py-1.5 text-[10px] text-[#7F8AA0] shadow-xl">
+          拖动空白平移 · 滚轮缩放 · 拖框顶栏移动
+        </div>
+      </main>
+
+      {/* MCP / pi-runner overlay */}
+      {mcpOpen && (
+        <div
+          data-overlay-panel
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onMouseDown={(event: ReactMouseEvent<HTMLDivElement>) => {
+            if (event.target === event.currentTarget) setMcpOpen(false);
+          }}
+        >
+          <div className="w-full max-w-[680px] max-h-[84vh] overflow-auto rounded-2xl border border-[#2C3446] bg-[#131720] shadow-2xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-[#252C3C] bg-[#131720] px-5 py-4">
+              <div>
+                <h2 className="text-[14px] font-semibold text-[#F1F5FA]">MCP 与 pi-runner 接口</h2>
+                <p className="mt-0.5 text-[10px] text-[#7E899F]">
+                  事实画布同源数据 · 无需外部服务
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMcpOpen(false)}
+                className="h-8 w-8 rounded-lg border border-[#2A3143] text-[#96A1B6] hover:text-white hover:border-sky-400/50 flex items-center justify-center cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="space-y-5 p-5 text-[12px] text-[#B7C2D5]">
+              {apiOnline === false && (
+                <div className="rounded-lg border border-amber-400/30 bg-amber-400/[0.07] px-3 py-2 text-[10px] leading-5 text-amber-100">
+                  当前是静态页模式（例如 GitHub Pages）：运行按钮会自动回退到浏览器本地单轮 runner，召回与度数隔离规则保持一致。要使用下面的真实 HTTP 端点，请在本机执行{' '}
+                  <span className="font-mono">npm run dev</span> 或{' '}
+                  <span className="font-mono">npm start</span>。
+                </div>
+              )}
+              <section>
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-sky-300">
+                    MCP · JSON-RPC 2.0 over HTTP
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => void copyText('mcp', `${location.origin}/mcp`)}
+                    className="rounded-md border border-[#2A3143] px-2 py-1 text-[10px] text-[#AAB5C8] hover:border-sky-400/50 flex items-center gap-1 cursor-pointer"
+                  >
+                    {copied === 'mcp' ? <Check size={11} /> : <Copy size={11} />}
+                    {copied === 'mcp' ? '已复制' : '复制端点'}
+                  </button>
+                </div>
+                <code className="block rounded-lg border border-[#2A3143] bg-[#0E1219] px-3 py-2 font-mono text-[11px] text-[#8FD8FF]">
+                  POST {location.origin}/mcp
+                </code>
+                <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                  {mcpTools.map((tool) => (
+                    <div
+                      key={tool.name}
+                      className="rounded-lg border border-[#262E3F] bg-[#10141C] px-3 py-2"
+                    >
+                      <div className="font-mono text-[11px] text-violet-200">{tool.name}</div>
+                      <div className="mt-1 line-clamp-2 text-[10px] leading-4 text-[#7F8AA0]">
+                        {tool.description}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <details className="mt-2 rounded-lg border border-[#262E3F] bg-[#10141C]">
+                  <summary className="cursor-pointer px-3 py-2 text-[10px] text-[#8C98AE]">
+                    查看 MCP tools/call 请求示例
+                  </summary>
+                  <pre className="overflow-auto border-t border-[#262E3F] p-3 font-mono text-[10px] leading-4 text-[#93A0B5]">
+{`{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/call",
+  "params": {
+    "name": "recall_facts",
+    "arguments": {
+      "agentId": "${graph.nodes.find((n) => n.type === 'agent')?.id ?? 'agent-seed'}",
+      "query": "SourceField 强度规则",
+      "dbm": -10
+    }
+  }
+}`}
+                  </pre>
+                </details>
+              </section>
+
+              <section>
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-violet-300">
+                    pi-runner 兼容函数调用
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyText('fn', `${location.origin}/fn/sourcefield/agent`)
+                    }
+                    className="rounded-md border border-[#2A3143] px-2 py-1 text-[10px] text-[#AAB5C8] hover:border-violet-400/50 flex items-center gap-1 cursor-pointer"
+                  >
+                    {copied === 'fn' ? <Check size={11} /> : <Copy size={11} />}
+                    {copied === 'fn' ? '已复制' : '复制端点'}
+                  </button>
+                </div>
+                <code className="block rounded-lg border border-[#2A3143] bg-[#0E1219] px-3 py-2 font-mono text-[11px] text-[#C8B5FF]">
+                  POST {location.origin}/fn/sourcefield/agent
+                </code>
+                <p className="mt-2 text-[10px] leading-5 text-[#7F8AA0]">
+                  函数模块遵守{' '}
+                  <span className="font-mono text-[#AAB5C8]">
+                    module.exports = {'{ main, testCases }'}
+                  </span>
+                  。<span className="font-mono text-[#AAB5C8]">main(input, ctx)</span> 只跑一轮，不把事实拼进
+                  prompt，事实只来自 <span className="font-mono text-[#AAB5C8]">ctx.mcpCall('recall_facts', …)</span>。
+                </p>
+              </section>
+
+              {lastRun && (
+                <section>
+                  <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-[0.12em] text-emerald-300">
+                    最近一轮记录
+                  </h3>
+                  <div className="rounded-lg border border-[#262E3F] bg-[#10141C] p-3 text-[10px] leading-5 text-[#8F9BB1]">
+                    <div>
+                      model：<span className="text-[#C7D0E0]">{lastRun.model}</span> · dbm：
+                      <span className="text-[#C7D0E0]">{lastRun.dbm}</span> · 单轮：
+                      <span className="text-[#C7D0E0]">{lastRun.singleRound ? '是' : '否'}</span>
+                    </div>
+                    {lastRun.toolCalls.map((call, index) => (
+                      <div key={index} className="mt-1 font-mono text-[10px] text-[#9BA8BF]">
+                        → {call.tool} {'{'}agentId, query, dbm{'}'} · 返回 {call.returned}/
+                        {call.limit} 条 · 新增边 {call.addedEdges}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Empty Canvas State */}
-          {graph.nodes.length === 0 && (
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              className="absolute inset-0 flex items-center justify-center pointer-events-none z-10 px-6"
-            >
-              <div className="pointer-events-auto max-w-md w-full rounded-2xl bg-[#151822]/95 border border-[#262C3C] p-6 text-center shadow-2xl shadow-black/40">
-                <div className="mx-auto w-10 h-10 rounded-xl bg-[#1E2332] border border-[#2D3548] flex items-center justify-center text-sky-400">
-                  <Layers className="w-5 h-5" aria-hidden="true" />
-                </div>
-                <h2 className="mt-4 text-base font-semibold text-[#F1F5F9]">
-                  从空白画布开始编排工作流
-                </h2>
-                <p className="mt-1.5 text-xs text-[#8C96AA] leading-relaxed">
-                  从左侧节点组件库拖拽卡片到画布，或双击任意空白处打开快捷节点菜单，连接输入与输出端口即可实时运行。
-                </p>
-                <div className="mt-5 flex items-center justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => addNodeAt('image_source')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-sky-400 text-[#0B0E14] hover:bg-sky-300 transition-colors cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>添加图像源卡片</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectPreset(WORKFLOW_PRESETS[0].id)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-[#1E2332] text-[#E6E9F0] hover:bg-[#272E42] border border-[#2D3548] transition-colors cursor-pointer"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-sky-400" aria-hidden="true" />
-                    <span>载入示例模板</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Toast Notification Banner */}
-          {toast && (
-            <div
-              role="status"
-              aria-live="polite"
-              className={`absolute top-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium border shadow-xl ${
-                toast.kind === 'error'
-                  ? 'bg-[#2A161D] border-rose-500/40 text-rose-200'
-                  : 'bg-[#161B26] border-[#2C354A] text-[#E6E9F0]'
-              }`}
-            >
-              {toast.kind === 'error' ? (
-                <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
-              ) : (
-                <CheckCircle2 className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
-              )}
-              <span>{toast.text}</span>
-            </div>
-          )}
-
-          {/* Bottom Floating Canvas Toolbar */}
-          <CanvasToolbar
-            zoom={viewport.zoom}
-            canUndo={history.past.length > 0}
-            canRedo={history.future.length > 0}
-            autoRun={autoRun}
-            onUndo={() => setHistory((prev) => undoHistory(prev))}
-            onRedo={() => setHistory((prev) => redoHistory(prev))}
-            onAutoLayout={handleAutoLayout}
-            onFitView={() => fitViewToGraph(graphRef.current)}
-            onZoomIn={() =>
-              setViewport((prev) => ({
-                ...prev,
-                zoom: Math.min(1.75, Number((prev.zoom * 1.15).toFixed(3))),
-              }))
-            }
-            onZoomOut={() =>
-              setViewport((prev) => ({
-                ...prev,
-                zoom: Math.max(0.35, Number((prev.zoom / 1.15).toFixed(3))),
-              }))
-            }
-            onToggleAutoRun={() => setAutoRun((v) => !v)}
-            onExportJson={handleExportJson}
-            onImportJson={handleImportJson}
-          />
-
-          {/* Interactive Bottom-Right Minimap */}
-          <Minimap
-            nodes={graph.nodes}
-            viewport={viewport}
-            canvasSize={canvasSize}
-            onPanToWorldPoint={(wx, wy) => {
-              setViewport((prev) => ({
-                ...prev,
-                x: canvasSize.width / 2 - wx * prev.zoom,
-                y: canvasSize.height / 2 - wy * prev.zoom,
-              }));
-            }}
-          />
-
-          {/* Quick Add Node Search Popover */}
-          {quickAdd && (
-            <QuickAddMenu
-              screenX={quickAdd.screenX}
-              screenY={quickAdd.screenY}
-              onSelect={(nodeType) => {
-                addNodeAt(nodeType, quickAdd.worldX - 120, quickAdd.worldY - 24);
-                setQuickAdd(null);
-              }}
-              onClose={() => setQuickAdd(null)}
-            />
-          )}
-        </main>
-
-        <InspectorPanel
-          graph={graph}
-          selectedNode={selectedNode}
-          executionMap={executionMap}
-          lastRunMs={lastRunMs}
-          onUpdateNodeLabel={handleUpdateNodeLabel}
-          onUpdateParam={handleUpdateParam}
-          onResetNodeParams={handleResetNodeParams}
-          onDeleteEdge={handleDeleteEdge}
-          onDeleteNode={handleDeleteNode}
-          onSelectNode={(id) => {
-            setSelectedNodeId(id);
-            setSelectedEdgeId(null);
-          }}
-        />
-      </div>
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`fixed left-1/2 bottom-6 z-[60] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-[12px] shadow-2xl ${
+            toast.kind === 'error'
+              ? 'border-rose-400/40 bg-rose-950/90 text-rose-100'
+              : 'border-sky-400/30 bg-[#111926]/95 text-sky-100'
+          }`}
+        >
+          {toast.text}
+        </div>
+      )}
     </div>
   );
 }
