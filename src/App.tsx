@@ -16,6 +16,19 @@ const AGENT_WIDTH = 380;
 const TEXT_PORT_Y = 84;
 const AGENT_PORT_Y = 108;
 
+const MCP_TOOLS = [
+  {
+    name: 'set_dbm',
+    args: '{ "key": "src-dst", "dbm": -20 }',
+    text: '修改一条 text→agent 连线的 dBm（key = src-dst）',
+  },
+  {
+    name: 'recall_facts',
+    args: '{ "agentId": "agent-seed", "dbm": -20 }',
+    text: 'Agent 框按 dBm 获取 text 卡，并回写相关连线 dBm',
+  },
+];
+
 interface AgentRunResult {
   dbm: number;
   answer?: string;
@@ -62,6 +75,15 @@ export default function App() {
   const [message, setMessage] = useState('');
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [mcpOpen, setMcpOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const mcpUrl = `${location.origin}/mcp`;
+
+  const copyMcpUrl = useCallback(() => {
+    navigator.clipboard?.writeText(mcpUrl).catch(() => {});
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1500);
+  }, [mcpUrl]);
 
   useEffect(() => {
     if (!message) return;
@@ -159,6 +181,7 @@ export default function App() {
     const el = mainRef.current;
     if (!el) return;
     const onWheel = (event: WheelEvent) => {
+      if ((event.target as HTMLElement).closest('[data-mcp-panel]')) return;
       event.preventDefault();
       const rect = el.getBoundingClientRect();
       const px = event.clientX - rect.left;
@@ -183,7 +206,7 @@ export default function App() {
   const startPan = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
     const target = event.target as HTMLElement;
-    if (target.closest('[data-source-node],button,input,textarea')) return;
+    if (target.closest('[data-source-node],[data-mcp-panel],button,input,textarea')) return;
     event.preventDefault();
     const startX = event.clientX;
     const startY = event.clientY;
@@ -352,7 +375,7 @@ export default function App() {
       onPointerDown={startPan}
       onDoubleClick={(event) => {
         const target = event.target as HTMLElement;
-        if (!target.closest('[data-source-node],button,input,textarea')) {
+        if (!target.closest('[data-source-node],[data-mcp-panel],button,input,textarea')) {
           fitView(graphRef.current);
         }
       }}
@@ -383,8 +406,63 @@ export default function App() {
           >
             <Plus size={13} /> Agent
           </button>
+          <button
+            type="button"
+            onClick={() => setMcpOpen((open) => !open)}
+            className="rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
+          >
+            MCP
+          </button>
         </div>
       </header>
+
+      {mcpOpen && (
+        <div
+          data-mcp-panel
+          className="absolute right-4 top-14 z-40 w-[390px] max-w-[calc(100vw-2rem)] rounded-xl border border-white/10 bg-[#121722] p-3 shadow-2xl"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-white/85">MCP · JSON-RPC 2.0</span>
+            <button
+              type="button"
+              onClick={() => setMcpOpen(false)}
+              className="text-white/40 hover:text-white cursor-pointer"
+              title="关闭"
+            >
+              ×
+            </button>
+          </div>
+          <div className="mt-2 flex items-center gap-2 rounded-md border border-white/10 bg-black/20 px-2 py-1.5 font-mono text-[11px] text-sky-300">
+            <span className="min-w-0 flex-1 truncate">POST {mcpUrl}</span>
+            <button
+              type="button"
+              onClick={copyMcpUrl}
+              className="shrink-0 text-white/55 hover:text-white cursor-pointer"
+            >
+              {copied ? '已复制' : '复制'}
+            </button>
+          </div>
+          {apiOnline === false && (
+            <div className="mt-2 text-[11px] text-amber-300/85">
+              静态页没有 MCP 后端；本地 npm run dev 后可用。
+            </div>
+          )}
+          <div className="mt-3 space-y-2">
+            {MCP_TOOLS.map((tool) => (
+              <div key={tool.name} className="rounded-md border border-white/10 p-2">
+                <div className="font-mono text-[11px] text-violet-300">{tool.name}</div>
+                <div className="mt-1 text-[11px] leading-4 text-white/55">{tool.text}</div>
+                <div className="mt-1.5 overflow-x-auto rounded bg-black/25 px-2 py-1 font-mono text-[10px] text-white/65">
+                  {tool.args}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2.5 text-[10px] leading-4 text-white/35">
+            全部工具：recall_facts · set_dbm · upsert_fact · list_connections · get_graph
+          </div>
+        </div>
+      )}
 
       <div
         className="absolute left-0 top-0 origin-top-left"

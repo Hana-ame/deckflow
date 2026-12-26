@@ -266,6 +266,12 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   });
 
   // Minimal Streamable-HTTP style MCP endpoint. Accepts one JSON-RPC message per POST.
+  app.get('/mcp', (_req, res) => {
+    res.status(405).json({
+      error: 'MCP endpoint expects POST JSON-RPC 2.0 (initialize / tools/list / tools/call)',
+    });
+  });
+
   app.post('/mcp', (req, res) => {
     const rpc = req.body as JsonRpcRequest;
     const id = rpc?.id ?? null;

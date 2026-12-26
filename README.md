@@ -21,7 +21,16 @@
 
 ## 接口
 
-MCP JSON-RPC 2.0：`POST /mcp`，工具 `recall_facts`、`set_dbm`、`upsert_fact`、`list_connections`、`get_graph`。
+MCP JSON-RPC 2.0：`POST /mcp`，工具 `recall_facts`、`set_dbm`、`upsert_fact`、`list_connections`、`get_graph`。右上角「MCP」按钮显示接口地址与两个核心工具的用法。
+
+- 调整关系 dBm：`set_dbm({ "key": "text-seed-agent-seed", "dbm": -20 })`
+- Agent 卡按 dBm 获取 text 卡：`recall_facts({ "agentId": "agent-seed", "query": "可选", "dbm": -20 })`
+
+```bash
+curl -s http://127.0.0.1:3000/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_dbm","arguments":{"key":"text-seed-agent-seed","dbm":-20}}}'
+```
 
 pi-runner 兼容：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/deckflow/agent/test` 在独立内存 DB 上跑 `testCases`。
 
