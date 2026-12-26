@@ -112,7 +112,6 @@ export class DeckFlowDb {
     }));
 
     const edges: FieldEdge[] = edgeRows.map((row) => ({
-      // Connection key is always [src, dst], even for rows written by older builds.
       key: edgeKey(row.from_node, row.to_node),
       dbm: Number(row.dbm),
     }));

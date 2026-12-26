@@ -110,26 +110,13 @@ export function dbmInfo(dbmInput: unknown): DbmInfo {
 }
 
 export function cloneGraph(graph: FieldGraph): FieldGraph {
-  const edges: FieldEdge[] = [];
-  for (const raw of graph.edges) {
-    const edge = raw as unknown as {
-      key?: unknown;
-      from?: unknown;
-      to?: unknown;
-      dbm?: unknown;
-    };
-    const key =
-      parseEdgeKey(edge.key) ??
-      (typeof edge.from === 'string' && typeof edge.to === 'string'
-        ? parseEdgeKey([edge.from, edge.to])
-        : null);
-    if (!key) continue;
-    edges.push({ key, dbm: normalizeDbm(edge.dbm) });
-  }
   return {
     version: 1,
     nodes: graph.nodes.map((node) => ({ ...node })),
-    edges,
+    edges: graph.edges.map((edge) => ({
+      key: edgeKey(edge.key[0], edge.key[1]),
+      dbm: normalizeDbm(edge.dbm),
+    })),
   };
 }
 
@@ -185,6 +172,12 @@ export function isFieldGraph(value: unknown): value is FieldGraph {
         typeof node === 'object' &&
         typeof (node as FieldNode).id === 'string' &&
         ((node as FieldNode).type === 'text' || (node as FieldNode).type === 'agent')
+    ) &&
+    graph.edges.every(
+      (edge) =>
+        edge &&
+        typeof edge === 'object' &&
+        parseEdgeKey((edge as FieldEdge).key) !== null
     )
   );
 }

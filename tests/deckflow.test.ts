@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   appendAgentResultFact,
-  cloneGraph,
   createInitialGraph,
   dbmInfo,
   edgeKey,
@@ -28,25 +27,6 @@ test('initial graph: one text, one agent, latent edge hidden by default in UI', 
   const to = graph.nodes.find((node) => node.id === edge.key[1]);
   assert.equal(from?.type, 'text');
   assert.equal(to?.type, 'agent');
-});
-
-test('cloneGraph normalizes old id/src-dst edges into [src, dst] keys', () => {
-  const legacy = createInitialGraph() as unknown as {
-    version: 1;
-    nodes: FieldNode[];
-    edges: Array<{ id: string; from: string; to: string; dbm: number }>;
-  };
-  legacy.edges = [
-    {
-      id: 'text-seed-agent-seed',
-      from: 'text-seed',
-      to: 'agent-seed',
-      dbm: -10,
-    },
-  ];
-  const migrated = cloneGraph(legacy as unknown as FieldGraph);
-  assert.deepEqual(migrated.edges[0].key, ['text-seed', 'agent-seed']);
-  assert.equal(migrated.edges[0].dbm, -10);
 });
 
 test('edge key is [src, dst] and dBm is mutable via setEdgeDbm', () => {
