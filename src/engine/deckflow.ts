@@ -19,13 +19,12 @@ export interface FieldNode {
   createdAt: number;
 }
 
+export type EdgeKey = [string, string];
+
 export interface FieldEdge {
-  /** Canonical edge key = `${from}-${to}` (src-dst). */
-  id: string;
-  /** Fact always flows from a text node to an agent node. */
-  from: string;
-  to: string;
-  /** Mutable connection strength; agents can change it per src-dst edge. */
+  /** Canonical edge key = [src, dst]. */
+  key: EdgeKey;
+  /** Mutable connection strength; agents can change it per edge. */
   dbm: number;
 }
 
@@ -79,9 +78,16 @@ export function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${idCounter.toString(36)}`;
 }
 
-/** Connection key: src-dst. */
-export function edgeKey(from: string, to: string): string {
-  return `${from}-${to}`;
+/** Connection key: [src, dst]. */
+export function edgeKey(from: string, to: string): EdgeKey {
+  return [from, to];
+}
+
+export function parseEdgeKey(value: unknown): EdgeKey | null {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const from = typeof value[0] === 'string' ? value[0].trim() : '';
+  const to = typeof value[1] === 'string' ? value[1].trim() : '';
+  return from && to ? [from, to] : null;
 }
 
 export function normalizeDbm(value: unknown): number {
@@ -104,13 +110,26 @@ export function dbmInfo(dbmInput: unknown): DbmInfo {
 }
 
 export function cloneGraph(graph: FieldGraph): FieldGraph {
+  const edges: FieldEdge[] = [];
+  for (const raw of graph.edges) {
+    const edge = raw as unknown as {
+      key?: unknown;
+      from?: unknown;
+      to?: unknown;
+      dbm?: unknown;
+    };
+    const key =
+      parseEdgeKey(edge.key) ??
+      (typeof edge.from === 'string' && typeof edge.to === 'string'
+        ? parseEdgeKey([edge.from, edge.to])
+        : null);
+    if (!key) continue;
+    edges.push({ key, dbm: normalizeDbm(edge.dbm) });
+  }
   return {
     version: 1,
     nodes: graph.nodes.map((node) => ({ ...node })),
-    edges: graph.edges.map((edge) => ({
-      ...edge,
-      id: edgeKey(edge.from, edge.to),
-    })),
+    edges,
   };
 }
 
@@ -147,9 +166,7 @@ export function createInitialGraph(): FieldGraph {
     // until one of its endpoint nodes is hovered.
     edges: [
       {
-        id: edgeKey(textId, agentId),
-        from: textId,
-        to: agentId,
+        key: edgeKey(textId, agentId),
         dbm: -10,
       },
     ],
@@ -267,13 +284,12 @@ function pushEdge(
   if (!fromNode || !toNode) return null;
   // Enforce the single legal direction: text -> agent.
   if (fromNode.type !== 'text' || toNode.type !== 'agent') return null;
-  const existing = graph.edges.find((e) => e.from === from && e.to === to);
+  const existing = graph.edges.find((e) => e.key[0] === from && e.key[1] === to);
   if (existing) {
-    existing.id = edgeKey(from, to);
     existing.dbm = dbm;
     return null;
   }
-  const edge: FieldEdge = { id: edgeKey(from, to), from, to, dbm };
+  const edge: FieldEdge = { key: edgeKey(from, to), dbm };
   graph.edges.push(edge);
   return edge;
 }
@@ -301,20 +317,20 @@ export function enforceDegrees(
     // 1) Agent in-degree
     const agents = graph.nodes.filter((node) => node.type === 'agent');
     for (const agent of agents) {
-      const incoming = graph.edges.filter((edge) => edge.to === agent.id);
+      const incoming = graph.edges.filter((edge) => edge.key[1] === agent.id);
       if (incoming.length <= degreeLimit) continue;
 
       const keepCount = Math.max(0, degreeLimit - 1);
       const kept = incoming.slice(0, keepCount);
       const overflow = incoming.slice(keepCount);
-      const keepIds = new Set(kept.map((edge) => edge.id));
+      const keepKeys = new Set(kept.map((edge) => JSON.stringify(edge.key)));
       graph.edges = graph.edges.filter((edge) =>
-        edge.to === agent.id ? keepIds.has(edge.id) : true
+        edge.key[1] === agent.id ? keepKeys.has(JSON.stringify(edge.key)) : true
       );
       removedEdges += overflow.length;
 
       const sources = overflow
-        .map((edge) => graph.nodes.find((node) => node.id === edge.from))
+        .map((edge) => graph.nodes.find((node) => node.id === edge.key[0]))
         .filter((node): node is FieldNode => Boolean(node));
       const avgX =
         sources.reduce((sum, node) => sum + node.x, 0) / Math.max(1, sources.length);
@@ -335,7 +351,7 @@ export function enforceDegrees(
       insertedNodeIds.push(relayAgent.id);
 
       for (const edge of overflow) {
-        const created = pushEdge(graph, edge.from, relayAgent.id, edge.dbm);
+        const created = pushEdge(graph, edge.key[0], relayAgent.id, edge.dbm);
         if (created) insertedEdges += 1;
       }
 
@@ -372,20 +388,20 @@ export function enforceDegrees(
     // 2) Text out-degree
     const texts = graph.nodes.filter((node) => node.type === 'text');
     for (const text of texts) {
-      const outgoing = graph.edges.filter((edge) => edge.from === text.id);
+      const outgoing = graph.edges.filter((edge) => edge.key[0] === text.id);
       if (outgoing.length <= degreeLimit) continue;
 
       const keepCount = Math.max(0, degreeLimit - 1);
       const kept = outgoing.slice(0, keepCount);
       const overflow = outgoing.slice(keepCount);
-      const keepIds = new Set(kept.map((edge) => edge.id));
+      const keepKeys = new Set(kept.map((edge) => JSON.stringify(edge.key)));
       graph.edges = graph.edges.filter((edge) =>
-        edge.from === text.id ? keepIds.has(edge.id) : true
+        edge.key[0] === text.id ? keepKeys.has(JSON.stringify(edge.key)) : true
       );
       removedEdges += overflow.length;
 
       const targetNodes = overflow
-        .map((edge) => graph.nodes.find((node) => node.id === edge.to))
+        .map((edge) => graph.nodes.find((node) => node.id === edge.key[1]))
         .filter((node): node is FieldNode => Boolean(node));
       const avgX =
         targetNodes.reduce((sum, node) => sum + node.x, 0) /
@@ -406,7 +422,7 @@ export function enforceDegrees(
       insertedNodeIds.push(mirror.id);
 
       for (const edge of overflow) {
-        const created = pushEdge(graph, mirror.id, edge.to, edge.dbm);
+        const created = pushEdge(graph, mirror.id, edge.key[1], edge.dbm);
         if (created) insertedEdges += 1;
       }
       changed = true;
@@ -433,16 +449,15 @@ export function recallFacts(
     throw new Error(`Agent not found: ${args.agentId}`);
   }
 
-  // dBm only lives on edges (key = src-dst), never on the agent node.
+  // dBm only lives on edges (key = [src, dst]), never on the agent node.
   const facts = rankFacts(graph, args.query ?? agent.prompt ?? '', info.recallLimit);
   let addedEdges = 0;
   let updatedEdges = 0;
   for (const fact of facts) {
     const existing = graph.edges.find(
-      (edge) => edge.from === fact.id && edge.to === agent.id
+      (edge) => edge.key[0] === fact.id && edge.key[1] === agent.id
     );
     if (existing) {
-      existing.id = edgeKey(fact.id, agent.id);
       if (existing.dbm !== dbm) {
         existing.dbm = dbm;
         updatedEdges += 1;
@@ -469,13 +484,13 @@ export function recallFacts(
 }
 
 /**
- * Agent-editable connection strength. Locate one latent edge by its
- * `src-dst` key (or explicit src/dst) and overwrite its dBm in the graph.
+ * Agent-editable connection strength. Locate one edge by its `[src, dst]` key
+ * (or explicit src/dst) and overwrite its dBm in the graph.
  */
 export function setEdgeDbm(
   input: FieldGraph,
   args: {
-    key?: string;
+    key?: unknown;
     src?: string;
     dst?: string;
     from?: string;
@@ -484,7 +499,7 @@ export function setEdgeDbm(
   }
 ): {
   graph: FieldGraph;
-  key: string;
+  key: EdgeKey;
   edge: FieldEdge;
   previousDbm: number;
   changed: boolean;
@@ -494,30 +509,26 @@ export function setEdgeDbm(
   }
   const src = args.src ?? args.from;
   const dst = args.dst ?? args.to;
+  const explicitKey = parseEdgeKey(args.key);
   const requestedKey =
-    typeof args.key === 'string' && args.key.trim()
-      ? args.key.trim()
-      : src && dst
-        ? edgeKey(src, dst)
-        : '';
+    explicitKey ?? (src && dst ? edgeKey(src, dst) : null);
   if (!requestedKey) {
-    throw new Error('edge key (src-dst) or src + dst is required');
+    throw new Error('edge key [src, dst] or src + dst is required');
   }
 
   const graph = cloneGraph(input);
   const edge = graph.edges.find(
-    (item) => item.id === requestedKey || edgeKey(item.from, item.to) === requestedKey
+    (item) => item.key[0] === requestedKey[0] && item.key[1] === requestedKey[1]
   );
   if (!edge) {
-    throw new Error(`Edge not found for key: ${requestedKey}`);
+    throw new Error(`Edge not found for key: ${JSON.stringify(requestedKey)}`);
   }
   const dbm = normalizeDbm(args.dbm);
   const previousDbm = edge.dbm;
-  edge.id = edgeKey(edge.from, edge.to);
   edge.dbm = dbm;
   return {
     graph,
-    key: edge.id,
+    key: edge.key,
     edge,
     previousDbm,
     changed: previousDbm !== dbm,

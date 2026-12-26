@@ -37,7 +37,7 @@ const MCP_TOOLS = [
   {
     name: 'recall_facts',
     description:
-      `在画布统一 DB 上按 tool 调用参数 dBm 为 agent 召回基础事实（text → agent），并更新对应 src-dst 连线的 dBm；0 dBm 最严（1 条，度数上限 2），-10/-20 dBm 逐级放宽，超度时自动插入隔离中继框。连线 key = \${src}-\${dst}。`,
+      `在画布统一 DB 上按 tool 调用参数 dBm 为 agent 召回基础事实（text → agent），并更新对应连线的 dBm；0 dBm 最严（1 条，度数上限 2），-10/-20 dBm 逐级放宽，超度时自动插入隔离中继框。连线 key = [src, dst]。`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -55,11 +55,17 @@ const MCP_TOOLS = [
   {
     name: 'set_dbm',
     description:
-      'agent 修改一条已有连线的 dBm（会写回画布统一 DB）。连线 key 就是 src-dst（例如 text-seed-agent-seed）；也可用 src + dst 指定。dBm 可反复修改，范围 0 ~ -60，自动按 10 对齐。',
+      'agent 修改一条已有连线的 dBm（会写回画布统一 DB）。连线 key 是二元数组 [src, dst]（例如 ["text-seed", "agent-seed"]）；也可用 src + dst 指定。dBm 可反复修改，范围 0 ~ -60，自动按 10 对齐。',
     inputSchema: {
       type: 'object',
       properties: {
-        key: { type: 'string', description: '连线 key = src-dst（src 与 dst 两个节点 id 直接拼接）' },
+        key: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 2,
+          maxItems: 2,
+          description: '连线 key = [src, dst]（两个节点 id 的二元数组）',
+        },
         src: { type: 'string', description: '源节点 id（可选，和 dst 一起使用）' },
         dst: { type: 'string', description: '目标节点 id（可选，和 src 一起使用）' },
         dbm: { type: 'number', description: '新的 dBm 值：0、-10、-20、-30…' },
@@ -101,15 +107,14 @@ const MCP_TOOLS = [
 
 function listConnections(graph: FieldGraph, agentId?: string) {
   return graph.edges
-    .filter((edge) => !agentId || edge.to === agentId)
+    .filter((edge) => !agentId || edge.key[1] === agentId)
     .map((edge) => {
-      const from = graph.nodes.find((node) => node.id === edge.from);
-      const to = graph.nodes.find((node) => node.id === edge.to);
+      const from = graph.nodes.find((node) => node.id === edge.key[0]);
+      const to = graph.nodes.find((node) => node.id === edge.key[1]);
       return {
-        id: edge.id,
-        key: edgeKey(edge.from, edge.to),
-        from: edge.from,
-        to: edge.to,
+        key: edgeKey(edge.key[0], edge.key[1]),
+        from: edge.key[0],
+        to: edge.key[1],
         dbm: edge.dbm,
         sourceText: (from?.text ?? '').slice(0, 120),
         targetModel: to?.model ?? '',
@@ -164,7 +169,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     if (name === 'set_dbm') {
       const current = targetDb.readGraph();
       const result = setEdgeDbm(current, {
-        key: typeof args.key === 'string' ? args.key : undefined,
+        key: args.key,
         src:
           typeof args.src === 'string'
             ? args.src
@@ -183,8 +188,8 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       const nextGraph = targetDb.readGraph();
       return {
         key: result.key,
-        src: result.edge.from,
-        dst: result.edge.to,
+        src: result.key[0],
+        dst: result.key[1],
         dbm: result.edge.dbm,
         previousDbm: result.previousDbm,
         changed: result.changed,

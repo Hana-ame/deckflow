@@ -112,10 +112,8 @@ export class DeckFlowDb {
     }));
 
     const edges: FieldEdge[] = edgeRows.map((row) => ({
-      // Connection key is always src-dst, even for rows written by older builds.
-      id: edgeKey(row.from_node, row.to_node),
-      from: row.from_node,
-      to: row.to_node,
+      // Connection key is always [src, dst], even for rows written by older builds.
+      key: edgeKey(row.from_node, row.to_node),
       dbm: Number(row.dbm),
     }));
 
@@ -152,7 +150,12 @@ export class DeckFlowDb {
          VALUES (?, ?, ?, ?)`
       );
       for (const edge of graph.edges) {
-        insertEdge.run(edgeKey(edge.from, edge.to), edge.from, edge.to, edge.dbm);
+        insertEdge.run(
+          JSON.stringify(edge.key),
+          edge.key[0],
+          edge.key[1],
+          edge.dbm
+        );
       }
 
       this.db

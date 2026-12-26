@@ -214,25 +214,25 @@ test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the 
   assert.equal(resultFact?.text, fnData.result.answer);
 });
 
-test('set_dbm lets an agent change a src-dst edge dBm in the shared DB', async () => {
+test('set_dbm lets an agent change a [src, dst] edge dBm in the shared DB', async () => {
   const before = await callTool('list_connections', { agentId: 'agent-seed' }, 30);
   const target = before.connections.find((item: any) => item.to === 'agent-seed');
   assert.ok(target, 'expected an incoming edge for agent-seed');
-  const key = `${target.from}-${target.to}`;
-  assert.equal(target.key, key);
-  assert.equal(target.id, key);
+  const key = [target.from, target.to];
+  assert.deepEqual(target.key, key);
 
   const changed = await callTool('set_dbm', { key, dbm: -20 }, 31);
-  assert.equal(changed.key, key);
+  assert.deepEqual(changed.key, key);
   assert.equal(changed.src, target.from);
   assert.equal(changed.dst, target.to);
   assert.equal(changed.dbm, -20);
   assert.equal(changed.changed, true);
-  const changedConnection = changed.connections.find((edge: any) => edge.key === key);
+  const changedConnection = changed.connections.find(
+    (edge: any) => JSON.stringify(edge.key) === JSON.stringify(key)
+  );
   assert.equal(changedConnection?.dbm, -20);
-  assert.equal(changedConnection?.id, key);
 
-  // dBm is mutable: the same src-dst key can be changed again via src + dst.
+  // dBm is mutable: the same key can be changed again via src + dst.
   const changedAgain = await callTool(
     'set_dbm',
     { src: target.from, dst: target.to, dbm: 0 },
@@ -242,6 +242,8 @@ test('set_dbm lets an agent change a src-dst edge dBm in the shared DB', async (
   assert.equal(changedAgain.previousDbm, -20);
 
   const state = (await (await fetch(`${baseUrl}/api/state`)).json()) as any;
-  const edge = state.graph.edges.find((item: any) => item.id === key);
+  const edge = state.graph.edges.find(
+    (item: any) => item.key[0] === target.from && item.key[1] === target.to
+  );
   assert.equal(edge?.dbm, 0);
 });

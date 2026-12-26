@@ -19,8 +19,8 @@ const AGENT_PORT_Y = 108;
 const MCP_TOOLS = [
   {
     name: 'set_dbm',
-    args: '{ "key": "src-dst", "dbm": -20 }',
-    text: '修改一条 text→agent 连线的 dBm（key = src-dst）',
+    args: '{ "key": ["src", "dst"], "dbm": -20 }',
+    text: '修改一条 text→agent 连线的 dBm（key = [src, dst]）',
   },
   {
     name: 'recall_facts',
@@ -242,7 +242,9 @@ export default function App() {
     setGraph((current) => ({
       ...current,
       nodes: current.nodes.filter((node) => node.id !== nodeId),
-      edges: current.edges.filter((edge) => edge.from !== nodeId && edge.to !== nodeId),
+      edges: current.edges.filter(
+        (edge) => edge.key[0] !== nodeId && edge.key[1] !== nodeId
+      ),
     }));
     setHovered((current) => (current === nodeId ? null : current));
   }, []);
@@ -355,7 +357,9 @@ export default function App() {
   const hoveredEdges = useMemo(
     () =>
       hovered
-        ? graph.edges.filter((edge) => edge.from === hovered || edge.to === hovered)
+        ? graph.edges.filter(
+            (edge) => edge.key[0] === hovered || edge.key[1] === hovered
+          )
         : ([] as FieldEdge[]),
     [graph.edges, hovered]
   );
@@ -363,8 +367,8 @@ export default function App() {
   const relatedIds = useMemo(() => {
     const ids = new Set<string>();
     for (const edge of hoveredEdges) {
-      ids.add(edge.from);
-      ids.add(edge.to);
+      ids.add(edge.key[0]);
+      ids.add(edge.key[1]);
     }
     return ids;
   }, [hoveredEdges]);
@@ -472,12 +476,15 @@ export default function App() {
       >
       <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1">
         {hoveredEdges.map((edge) => {
-          const from = graph.nodes.find((node) => node.id === edge.from);
-          const to = graph.nodes.find((node) => node.id === edge.to);
+          const from = graph.nodes.find((node) => node.id === edge.key[0]);
+          const to = graph.nodes.find((node) => node.id === edge.key[1]);
           if (!from || !to) return null;
           const path = edgePath(from, to);
           return (
-            <g key={edge.id} data-latent-edge={edge.id}>
+            <g
+              key={edge.key.join('\u0000')}
+              data-latent-edge={edge.key.join('-')}
+            >
               <path
                 d={path.d}
                 fill="none"

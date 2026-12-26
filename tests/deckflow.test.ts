@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   appendAgentResultFact,
+  cloneGraph,
   createInitialGraph,
   dbmInfo,
   edgeKey,
@@ -21,33 +22,55 @@ test('initial graph: one text, one agent, latent edge hidden by default in UI', 
   assert.equal(graph.nodes.filter((node) => node.type === 'agent').length, 1);
   assert.equal(graph.edges.length, 1);
   const edge = graph.edges[0];
-  assert.equal(edge.id, edgeKey(edge.from, edge.to));
-  assert.equal(edge.id, 'text-seed-agent-seed');
-  const from = graph.nodes.find((node) => node.id === edge.from);
-  const to = graph.nodes.find((node) => node.id === edge.to);
+  assert.deepEqual(edge.key, edgeKey('text-seed', 'agent-seed'));
+  assert.deepEqual(edge.key, ['text-seed', 'agent-seed']);
+  const from = graph.nodes.find((node) => node.id === edge.key[0]);
+  const to = graph.nodes.find((node) => node.id === edge.key[1]);
   assert.equal(from?.type, 'text');
   assert.equal(to?.type, 'agent');
 });
 
-test('edge key is src-dst and dBm is mutable via setEdgeDbm', () => {
+test('cloneGraph normalizes old id/src-dst edges into [src, dst] keys', () => {
+  const legacy = createInitialGraph() as unknown as {
+    version: 1;
+    nodes: FieldNode[];
+    edges: Array<{ id: string; from: string; to: string; dbm: number }>;
+  };
+  legacy.edges = [
+    {
+      id: 'text-seed-agent-seed',
+      from: 'text-seed',
+      to: 'agent-seed',
+      dbm: -10,
+    },
+  ];
+  const migrated = cloneGraph(legacy as unknown as FieldGraph);
+  assert.deepEqual(migrated.edges[0].key, ['text-seed', 'agent-seed']);
+  assert.equal(migrated.edges[0].dbm, -10);
+});
+
+test('edge key is [src, dst] and dBm is mutable via setEdgeDbm', () => {
   const graph = createInitialGraph();
-  const key = 'text-seed-agent-seed';
+  const key = ['text-seed', 'agent-seed'];
   const first = setEdgeDbm(graph, { key, dbm: -20 });
-  assert.equal(first.key, key);
+  assert.deepEqual(first.key, key);
   assert.equal(first.previousDbm, -10);
   assert.equal(first.changed, true);
   assert.equal(first.graph.edges[0].dbm, -20);
-  assert.equal(first.graph.edges[0].id, key);
+  assert.deepEqual(first.graph.edges[0].key, key);
 
   const second = setEdgeDbm(first.graph, {
     src: 'text-seed',
     dst: 'agent-seed',
     dbm: 0,
   });
-  assert.equal(second.key, key);
+  assert.deepEqual(second.key, key);
   assert.equal(second.previousDbm, -20);
   assert.equal(second.graph.edges[0].dbm, 0);
-  assert.throws(() => setEdgeDbm(second.graph, { key: 'no-such-edge', dbm: -10 }), /Edge not found/);
+  assert.throws(
+    () => setEdgeDbm(second.graph, { key: ['no-such-edge', 'agent-seed'], dbm: -10 }),
+    /Edge not found/
+  );
 });
 
 test('dBm mapping: 0 strict, negative widens recall and degree limits', () => {
@@ -94,8 +117,8 @@ test('recall respects dBm limits and only emits text -> agent edges', () => {
   assert.equal(atZero.facts.length, 1);
 
   for (const edge of atMinus10.graph.edges) {
-    const from = atMinus10.graph.nodes.find((node) => node.id === edge.from);
-    const to = atMinus10.graph.nodes.find((node) => node.id === edge.to);
+    const from = atMinus10.graph.nodes.find((node) => node.id === edge.key[0]);
+    const to = atMinus10.graph.nodes.find((node) => node.id === edge.key[1]);
     assert.equal(from?.type, 'text');
     assert.equal(to?.type, 'agent');
   }
@@ -114,17 +137,15 @@ test('agent in-degree overflow inserts an isolation relay agent + relay fact', (
     };
     graph.nodes.push(node);
     graph.edges.push({
-      id: `edge-fit-${index}`,
-      from: node.id,
-      to: 'agent-seed',
+      key: [node.id, 'agent-seed'],
       dbm: 0,
     });
   }
-  assert.equal(graph.edges.filter((edge) => edge.to === 'agent-seed').length, 5);
+  assert.equal(graph.edges.filter((edge) => edge.key[1] === 'agent-seed').length, 5);
 
   const enforced = enforceDegrees(graph, 0);
   const targetIncoming = enforced.graph.edges.filter(
-    (edge) => edge.to === 'agent-seed'
+    (edge) => edge.key[1] === 'agent-seed'
   );
   assert.ok(targetIncoming.length <= 2, `target degree ${targetIncoming.length}`);
   assert.ok(
@@ -136,8 +157,8 @@ test('agent in-degree overflow inserts an isolation relay agent + relay fact', (
     'expected relay fact'
   );
   for (const edge of enforced.graph.edges) {
-    const from = enforced.graph.nodes.find((node) => node.id === edge.from);
-    const to = enforced.graph.nodes.find((node) => node.id === edge.to);
+    const from = enforced.graph.nodes.find((node) => node.id === edge.key[0]);
+    const to = enforced.graph.nodes.find((node) => node.id === edge.key[1]);
     assert.equal(from?.type, 'text');
     assert.equal(to?.type, 'agent');
   }
@@ -157,13 +178,11 @@ test('text out-degree overflow clones a mirror fact source', () => {
       createdAt: index,
     });
     graph.edges.push({
-      id: `edge-out-${index}`,
-      from: 'text-seed',
-      to: agentId,
+      key: ['text-seed', agentId],
       dbm: 0,
     });
   }
-  assert.equal(graph.edges.filter((edge) => edge.from === 'text-seed').length, 4);
+  assert.equal(graph.edges.filter((edge) => edge.key[0] === 'text-seed').length, 4);
 
   const enforced = enforceDegrees(graph, 0);
   assert.ok(
@@ -171,11 +190,11 @@ test('text out-degree overflow clones a mirror fact source', () => {
     'expected mirror text fact source'
   );
   assert.ok(
-    enforced.graph.edges.filter((edge) => edge.from === 'text-seed').length <= 2
+    enforced.graph.edges.filter((edge) => edge.key[0] === 'text-seed').length <= 2
   );
   for (const edge of enforced.graph.edges) {
-    const from = enforced.graph.nodes.find((node) => node.id === edge.from);
-    const to = enforced.graph.nodes.find((node) => node.id === edge.to);
+    const from = enforced.graph.nodes.find((node) => node.id === edge.key[0]);
+    const to = enforced.graph.nodes.find((node) => node.id === edge.key[1]);
     assert.equal(from?.type, 'text');
     assert.equal(to?.type, 'agent');
   }
@@ -196,7 +215,7 @@ test('local static fallback mirrors pi-runner single-round semantics', () => {
   assert.match(result.answer, /test\/local/);
   assert.equal(graph.version, 1);
 
-  // Agent can choose and change tool dBm; the src-dst edge reflects the new value.
+  // Agent can choose and change tool dBm; the [src, dst] edge reflects the new value.
   const changed = runAgentLocally(createInitialGraph(), {
     agentId: 'agent-seed',
     model: 'test/local',
