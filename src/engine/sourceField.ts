@@ -45,7 +45,6 @@ export interface DbmInfo {
   hops: number;
   /** Maximum incoming edges per agent / outgoing edges per text */
   degreeLimit: number;
-  label: string;
 }
 
 export interface RecalledFact {
@@ -101,10 +100,6 @@ export function dbmInfo(dbmInput: unknown): DbmInfo {
     recallLimit: 1 + 2 * k,
     hops: 1 + Math.floor(k / 2),
     degreeLimit: 2 + 2 * k,
-    label:
-      dbm === 0
-        ? '最严 · 1 条'
-        : `${dbm} dBm · 最多 ${1 + 2 * k} 条 / 度数 ${2 + 2 * k}`,
   };
 }
 
@@ -124,9 +119,8 @@ export function createInitialGraph(): FieldGraph {
   const textId = 'text-seed';
   const agentId = 'agent-seed';
   const seedText =
-    'SourceField 是极简事实画布：文本框保存基础事实；agent 仅以 model 与 prompt 运行一轮，不把事实拼进 prompt，所有事实都通过 tools 按 dBm 强度召回。0 dBm 最严格，-10 dBm、-20 dBm 逐级放宽召回条数与节点度数上限。';
-  const seedPrompt =
-    '请仅通过 tools 召回事实，然后用三点说明 SourceField 的交互与强度规则。';
+    '事实写在这里：Agent 只通过 tools 按 dBm 强度召回它，dBm 只存在连线上。';
+  const seedPrompt = '通过 tools 召回事实，简要说明这个画布。';
 
   return {
     version: 1,
@@ -134,16 +128,16 @@ export function createInitialGraph(): FieldGraph {
       {
         id: textId,
         type: 'text',
-        x: 100,
-        y: 190,
+        x: 50,
+        y: 150,
         text: seedText,
         createdAt: now,
       },
       {
         id: agentId,
         type: 'agent',
-        x: 610,
-        y: 150,
+        x: 470,
+        y: 120,
         model: 'pi-runner/local',
         prompt: seedPrompt,
         createdAt: now + 1,
@@ -334,7 +328,7 @@ export function enforceDegrees(
         x: relayPos.x,
         y: relayPos.y,
         model: 'relay/isolate',
-        prompt: `隔离中继：汇总 ${overflow.length} 条上游事实后交给下游 agent。`,
+        prompt: `隔离中继：汇总 ${overflow.length} 条事实。`,
         createdAt: Date.now(),
       };
       graph.nodes.push(relayAgent);
@@ -590,7 +584,7 @@ export function appendAgentResultFact(
   const pos = findFreePosition(
     graph,
     agent?.x ?? 610,
-    (agent?.y ?? 150) + 440
+    (agent?.y ?? 120) + 260
   );
   const node: FieldNode = {
     id: makeId('text-result'),
@@ -610,13 +604,8 @@ export function addManualNode(
 ): { graph: FieldGraph; node: FieldNode } {
   const graph = cloneGraph(graphInput);
   const anchor = graph.nodes[graph.nodes.length - 1];
-  const count = graph.nodes.filter((node) => node.type === type).length;
-  const desiredX = type === 'text' ? 90 : 610;
-  const pos = findFreePosition(
-    graph,
-    desiredX,
-    (anchor?.y ?? 150) + 190 * (count > 0 ? 1 : 0) + 30
-  );
+  const desiredX = type === 'text' ? 50 : 470;
+  const pos = findFreePosition(graph, desiredX, (anchor?.y ?? 120) + 250);
   const node: FieldNode = {
     id: makeId(type),
     type,
@@ -624,11 +613,8 @@ export function addManualNode(
     y: pos.y,
     createdAt: Date.now(),
     ...(type === 'text'
-      ? { text: '在这里填写一条基础事实。' }
-      : {
-          model: 'pi-runner/local',
-          prompt: '请仅通过 tools 召回事实，并回答这个问题。',
-        }),
+      ? { text: '写一条事实…' }
+      : { model: 'pi-runner/local', prompt: '通过 tools 召回事实并回答。' }),
   };
   graph.nodes.push(node);
   return { graph, node };

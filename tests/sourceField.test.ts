@@ -226,7 +226,7 @@ test('appendAgentResultFact adds a standalone text fact below the producing agen
   assert.equal(appended.node.type, 'text');
   assert.equal('origin' in appended.node, false);
   assert.equal('dbm' in appended.node, false);
-  assert.ok(appended.node.y > 150 + 300);
+  assert.ok(appended.node.y > appended.graph.nodes.find((node) => node.id === 'agent-seed')!.y + 180);
   assert.equal(appended.graph.nodes.length, 3);
   assert.equal(appended.graph.edges.length, 1);
 });

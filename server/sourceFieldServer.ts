@@ -7,7 +7,6 @@ import {
   cloneGraph,
   dbmInfo,
   edgeKey,
-  enforceDegrees,
   graphStats,
   isFieldGraph,
   normalizeDbm,
@@ -131,8 +130,6 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
   app.locals.db = db;
   app.locals.dbPath = options.dbPath ?? process.env.SOURCEFIELD_DB_PATH ?? 'data/sourcefield.db';
 
-  let lastRun: Record<string, unknown> | null = null;
-
   function syncGraph(next: unknown): FieldGraph {
     if (!isFieldGraph(next)) {
       throw new Error('Invalid FieldGraph payload');
@@ -225,13 +222,6 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
       return { graph: cloneGraph(current), stats: graphStats(current) };
     }
 
-    if (name === 'enforce_degrees') {
-      const current = targetDb.readGraph();
-      const forced = enforceDegrees(current, normalizeDbm(args.dbm));
-      targetDb.writeGraph(forced.graph);
-      return forced;
-    }
-
     throw new Error(`Unknown MCP tool: ${name}`);
   }
 
@@ -245,7 +235,7 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
 
   app.get('/api/state', (_req, res) => {
     const graph = db.readGraph();
-    res.json({ ok: true, graph, stats: graphStats(graph), lastRun });
+    res.json({ ok: true, graph, stats: graphStats(graph) });
   });
 
   app.post('/api/sync', (req, res) => {
@@ -407,12 +397,6 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
         db.writeGraph(appended.graph);
         resultRecord.resultFactId = appended.node.id;
       }
-      lastRun = {
-        input,
-        result: resultRecord,
-        at: Date.now(),
-        function: `${folder}/${name}`,
-      };
       const graph = db.readGraph();
       res.json({ ok: true, result: resultRecord, graph, stats: graphStats(graph) });
     } catch (error) {
