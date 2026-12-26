@@ -5,12 +5,12 @@ import {
   cloneGraph,
   createInitialGraph,
   edgeKey,
-} from '../src/engine/sourceField.ts';
+} from '../src/engine/deckflow.ts';
 import type {
   FieldEdge,
   FieldGraph,
   FieldNode,
-} from '../src/engine/sourceField.ts';
+} from '../src/engine/deckflow.ts';
 
 interface NodeRow {
   id: string;
@@ -31,18 +31,18 @@ interface EdgeRow {
 }
 
 /**
- * Unified SourceField database.
+ * Unified DeckFlow database.
  * Canvas reads/writes (/api/state, /api/sync) and every MCP / pi-runner tool call
  * use this single SQLite store.
  */
-export class SourceFieldDb {
+export class DeckFlowDb {
   private readonly db: DatabaseSync;
 
   constructor(dbPath?: string) {
     const resolved =
       dbPath ??
-      process.env.SOURCEFIELD_DB_PATH ??
-      path.resolve(process.cwd(), 'data', 'sourcefield.db');
+      process.env.DECKFLOW_DB_PATH ??
+      path.resolve(process.cwd(), 'data', 'deckflow.db');
     if (resolved !== ':memory:') {
       fs.mkdirSync(path.dirname(resolved), { recursive: true });
     }
@@ -170,6 +170,6 @@ export class SourceFieldDb {
   }
 }
 
-export function createSourceFieldDb(dbPath?: string): SourceFieldDb {
-  return new SourceFieldDb(dbPath);
+export function createDeckFlowDb(dbPath?: string): DeckFlowDb {
+  return new DeckFlowDb(dbPath);
 }

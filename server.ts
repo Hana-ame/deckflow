@@ -2,10 +2,10 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSourceFieldApp } from './server/sourceFieldServer';
+import { createDeckFlowApp } from './server/deckflowServer';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const app = createSourceFieldApp();
+const app = createDeckFlowApp();
 const distDir = path.join(__dirname, 'dist');
 
 if (fs.existsSync(distDir)) {
@@ -17,5 +17,5 @@ if (fs.existsSync(distDir)) {
 
 const port = Number(process.env.PORT || 3000);
 app.listen(port, '0.0.0.0', () => {
-  console.log(`SourceField listening on http://127.0.0.1:${port}`);
+  console.log(`DeckFlow listening on http://127.0.0.1:${port}`);
 });

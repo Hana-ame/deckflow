@@ -13,9 +13,9 @@ import {
   recallFacts,
   setEdgeDbm,
   upsertFact,
-} from '../src/engine/sourceField.ts';
-import type { FieldGraph } from '../src/engine/sourceField.ts';
-import { SourceFieldDb } from './sourceFieldDb.ts';
+} from '../src/engine/deckflow.ts';
+import type { FieldGraph } from '../src/engine/deckflow.ts';
+import { DeckFlowDb } from './deckflowDb.ts';
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -28,8 +28,8 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-export interface SourceFieldAppOptions {
-  /** SQLite file path; defaults to SOURCEFIELD_DB_PATH or data/sourcefield.db. Use ':memory:' for tests. */
+export interface DeckFlowAppOptions {
+  /** SQLite file path; defaults to DECKFLOW_DB_PATH or data/deckflow.db. Use ':memory:' for tests. */
   dbPath?: string;
 }
 
@@ -94,7 +94,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'get_graph',
-    description: '从画布统一 DB 返回当前 SourceField 完整图数据（nodes 与 latent edges）。',
+    description: '从画布统一 DB 返回当前 DeckFlow 完整图数据（nodes 与 edges）。',
     inputSchema: { type: 'object', properties: {} },
   },
 ];
@@ -117,18 +117,18 @@ function listConnections(graph: FieldGraph, agentId?: string) {
     });
 }
 
-export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
+export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
 
   // Canvas /api/* and every tool call below all read/write this single SQLite DB.
-  const db = new SourceFieldDb(
+  const db = new DeckFlowDb(
     options.dbPath ??
-      process.env.SOURCEFIELD_DB_PATH ??
-      path.resolve(process.cwd(), 'data', 'sourcefield.db')
+      process.env.DECKFLOW_DB_PATH ??
+      path.resolve(process.cwd(), 'data', 'deckflow.db')
   );
   app.locals.db = db;
-  app.locals.dbPath = options.dbPath ?? process.env.SOURCEFIELD_DB_PATH ?? 'data/sourcefield.db';
+  app.locals.dbPath = options.dbPath ?? process.env.DECKFLOW_DB_PATH ?? 'data/deckflow.db';
 
   function syncGraph(next: unknown): FieldGraph {
     if (!isFieldGraph(next)) {
@@ -139,7 +139,7 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
   }
 
   function callTool(
-    targetDb: SourceFieldDb,
+    targetDb: DeckFlowDb,
     name: string,
     args: Record<string, unknown> = {}
   ) {
@@ -225,7 +225,7 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
     throw new Error(`Unknown MCP tool: ${name}`);
   }
 
-  function createContext(targetDb: SourceFieldDb) {
+  function createContext(targetDb: DeckFlowDb) {
     return {
       mcpCall: async (toolName: string, args?: Record<string, unknown>) =>
         callTool(targetDb, toolName, args ?? {}),
@@ -261,7 +261,7 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
     res.json({
       ok: true,
       endpoint: '/fn/:folder/:name',
-      functions: [{ folder: 'sourcefield', name: 'agent', path: '/fn/sourcefield/agent' }],
+      functions: [{ folder: 'deckflow', name: 'agent', path: '/fn/deckflow/agent' }],
     });
   });
 
@@ -292,9 +292,9 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
         result: {
           protocolVersion: '2025-03-26',
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'sourcefield', version: '0.2.0' },
+          serverInfo: { name: 'deckflow', version: '0.2.0' },
           instructions:
-            'SourceField fact canvas backed by one shared SQLite DB. Each tool call specifies its own dBm (0 strict, -10/-20 wider). Canvas and tools read/write the same DB. Fact edges only flow text → agent.',
+            'DeckFlow fact canvas backed by one shared SQLite DB. Each tool call specifies its own dBm (0 strict, -10/-20 wider). Canvas and tools read/write the same DB. Fact edges only flow text → agent.',
         },
       });
       return;
@@ -421,7 +421,7 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
       const results = [];
       for (const testCase of fnModule.testCases) {
         // testCases use isolated in-memory DBs so they never mutate the canvas DB.
-        const testDb = new SourceFieldDb(':memory:');
+        const testDb = new DeckFlowDb(':memory:');
         try {
           const result = await fnModule.main(
             testCase.input ?? {},
@@ -442,7 +442,7 @@ export function createSourceFieldApp(options: SourceFieldAppOptions = {}) {
     const graph = db.readGraph();
     res.json({
       ok: true,
-      service: 'sourcefield',
+      service: 'deckflow',
       dbPath: app.locals.dbPath,
       stats: graphStats(graph),
     });

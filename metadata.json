@@ -1,5 +1,5 @@
 {
-  "name": "源场 SourceField",
+  "name": "DeckFlow",
   "description": "极简事实画布：文本事实 + 单轮 prompt agent，hover 显线，tools 按 dBm 强度召回事实，超度自动插隔离中继；支持 MCP 与 pi-runner 兼容调用。",
   "requestFramePermissions": [],
   "majorCapabilities": []

@@ -1,5 +1,5 @@
 /**
- * SourceField shared graph model and rules.
+ * DeckFlow shared graph model and rules.
  * The exact same module is imported by the canvas UI and the Node server.
  */
 

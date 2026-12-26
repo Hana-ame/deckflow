@@ -83,7 +83,7 @@ const testCases = [
     input: {
       agentId: 'agent-seed',
       model: 'pi-runner/local',
-      prompt: 'SourceField 的强度规则是什么？',
+      prompt: 'DeckFlow 的强度规则是什么？',
     },
   },
   {
@@ -99,7 +99,7 @@ const testCases = [
     input: {
       agentId: 'agent-seed',
       model: 'pi-runner/local',
-      prompt: '请用 -20 dBm 召回 SourceField 的强度规则。',
+      prompt: '请用 -20 dBm 召回 DeckFlow 的强度规则。',
     },
   },
 ];

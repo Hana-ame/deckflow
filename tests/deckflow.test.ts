@@ -10,8 +10,8 @@ import {
   recallFacts,
   setEdgeDbm,
   upsertFact,
-} from '../src/engine/sourceField.ts';
-import type { FieldGraph, FieldNode } from '../src/engine/sourceField.ts';
+} from '../src/engine/deckflow.ts';
+import type { FieldGraph, FieldNode } from '../src/engine/deckflow.ts';
 import { runAgentLocally } from '../src/engine/localRunner.ts';
 
 test('initial graph: one text, one agent, latent edge hidden by default in UI', () => {
@@ -72,7 +72,7 @@ test('recall respects dBm limits and only emits text -> agent edges', () => {
   let graph = createInitialGraph();
   for (let index = 1; index <= 6; index += 1) {
     graph = upsertFact(graph, {
-      text: `事实 ${index}：SourceField 的 dBm 强度规则与事实召回。`,
+      text: `事实 ${index}：DeckFlow 的 dBm 强度规则与事实召回。`,
       dbm: -10,
     }).graph;
   }
@@ -185,7 +185,7 @@ test('local static fallback mirrors pi-runner single-round semantics', () => {
   const { result, graph } = runAgentLocally(createInitialGraph(), {
     agentId: 'agent-seed',
     model: 'test/local',
-    prompt: 'SourceField 的强度规则是什么？',
+    prompt: 'DeckFlow 的强度规则是什么？',
   });
   assert.equal(result.singleRound, true);
   assert.equal(result.dbm, -10);
@@ -200,7 +200,7 @@ test('local static fallback mirrors pi-runner single-round semantics', () => {
   const changed = runAgentLocally(createInitialGraph(), {
     agentId: 'agent-seed',
     model: 'test/local',
-    prompt: '请用 -20 dBm 召回 SourceField 的强度规则。',
+    prompt: '请用 -20 dBm 召回 DeckFlow 的强度规则。',
   });
   assert.equal(changed.result.dbm, -20);
   assert.equal(changed.result.toolCalls[0].arguments.dbm, -20);

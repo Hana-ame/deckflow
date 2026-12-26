@@ -6,11 +6,11 @@ import {
   cloneGraph,
   createInitialGraph,
   isFieldGraph,
-} from './engine/sourceField';
+} from './engine/deckflow';
 import { runAgentLocally } from './engine/localRunner';
-import type { FieldEdge, FieldGraph, FieldNode, RecalledFact } from './engine/sourceField';
+import type { FieldEdge, FieldGraph, FieldNode, RecalledFact } from './engine/deckflow';
 
-const STORAGE_KEY = 'sourcefield.graph.v3';
+const STORAGE_KEY = 'deckflow.graph.v1';
 const TEXT_WIDTH = 340;
 const AGENT_WIDTH = 380;
 const TEXT_PORT_Y = 84;
@@ -51,7 +51,12 @@ export default function App() {
   const [graph, setGraph] = useState<FieldGraph>(() => loadInitialGraph());
   const graphRef = useRef(graph);
   graphRef.current = graph;
+  const mainRef = useRef<HTMLElement>(null);
+  const fittedRef = useRef(false);
 
+  const [viewport, setViewport] = useState({ x: 0, y: 0, zoom: 1 });
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
   const [hovered, setHovered] = useState<string | null>(null);
   const [running, setRunning] = useState<string | null>(null);
   const [message, setMessage] = useState('');
@@ -110,6 +115,97 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [graph, hydrated, apiOnline]);
 
+  const fitView = useCallback((target: FieldGraph) => {
+    const el = mainRef.current;
+    if (!el || target.nodes.length === 0) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const node of target.nodes) {
+      const width = node.type === 'text' ? TEXT_WIDTH : AGENT_WIDTH;
+      const height = node.type === 'text' ? 165 : 230;
+      minX = Math.min(minX, node.x);
+      minY = Math.min(minY, node.y);
+      maxX = Math.max(maxX, node.x + width);
+      maxY = Math.max(maxY, node.y + height);
+    }
+    const pad = 36;
+    const top = 56;
+    const availW = Math.max(280, rect.width - pad * 2);
+    const availH = Math.max(220, rect.height - top - pad);
+    const zoom = Math.max(
+      0.35,
+      Math.min(1, Math.min(availW / Math.max(1, maxX - minX), availH / Math.max(1, maxY - minY)))
+    );
+    setViewport({
+      x: Math.round(pad + (availW - (maxX - minX) * zoom) / 2 - minX * zoom),
+      y: Math.round(top + (availH - (maxY - minY) * zoom) / 2 - minY * zoom),
+      zoom: Number(zoom.toFixed(3)),
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated || fittedRef.current) return;
+    fittedRef.current = true;
+    fitView(graphRef.current);
+  }, [hydrated, fitView]);
+
+  // Wheel zoom centered on the cursor (native listener so preventDefault works).
+  useEffect(() => {
+    const el = mainRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      setViewport((current) => {
+        const zoom = Math.max(
+          0.25,
+          Math.min(2.5, current.zoom * Math.exp(-event.deltaY * 0.0015))
+        );
+        const ratio = zoom / current.zoom;
+        return {
+          zoom,
+          x: px - (px - current.x) * ratio,
+          y: py - (py - current.y) * ratio,
+        };
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  const startPan = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('[data-source-node],button,input,textarea')) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const startView = viewportRef.current;
+
+    const onMove = (ev: PointerEvent) => {
+      setViewport((current) => ({
+        ...current,
+        x: Math.round(startView.x + ev.clientX - startX),
+        y: Math.round(startView.y + ev.clientY - startY),
+      }));
+    };
+    const stop = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+  }, []);
+
   const updateNode = useCallback((nodeId: string, patch: Partial<FieldNode>) => {
     setGraph((current) => ({
       ...current,
@@ -145,8 +241,9 @@ export default function App() {
       const startY = node.y;
 
       const onMove = (ev: PointerEvent) => {
-        const x = Math.max(12, Math.round(startX + ev.clientX - startClientX));
-        const y = Math.max(12, Math.round(startY + ev.clientY - startClientY));
+        const zoom = viewportRef.current.zoom;
+        const x = Math.round(startX + (ev.clientX - startClientX) / zoom);
+        const y = Math.round(startY + (ev.clientY - startClientY) / zoom);
         setGraph((current) => ({
           ...current,
           nodes: current.nodes.map((item) => (item.id === node.id ? { ...item, x, y } : item)),
@@ -189,7 +286,7 @@ export default function App() {
             body: JSON.stringify({ graph: graphRef.current }),
           });
           if (!synced.ok) throw new Error('sync failed');
-          const response = await fetch('/fn/sourcefield/agent', {
+          const response = await fetch('/fn/deckflow/agent', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ input }),
@@ -250,7 +347,11 @@ export default function App() {
   }, [hoveredEdges]);
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#0b0d12] text-[#e6edf7]">
+    <main
+      ref={mainRef}
+      onPointerDown={startPan}
+      className="relative h-screen w-screen cursor-grab overflow-hidden bg-[#0b0d12] text-[#e6edf7] active:cursor-grabbing"
+    >
       <div
         className="pointer-events-none absolute inset-0 opacity-20"
         style={{
@@ -260,7 +361,7 @@ export default function App() {
       />
 
       <header className="absolute left-0 right-0 top-0 z-30 flex items-center justify-between px-4 py-3">
-        <span className="text-sm font-semibold tracking-wide text-white/85">源场</span>
+        <span className="text-sm font-semibold tracking-wide text-white/85">DeckFlow</span>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -276,10 +377,23 @@ export default function App() {
           >
             <Plus size={13} /> Agent
           </button>
+          <button
+            type="button"
+            onClick={() => fitView(graphRef.current)}
+            className="rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs text-white/75 hover:bg-white/10 cursor-pointer"
+          >
+            适应
+          </button>
         </div>
       </header>
 
-      <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible">
+      <div
+        className="absolute left-0 top-0 origin-top-left"
+        style={{
+          transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
+        }}
+      >
+      <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1">
         {hoveredEdges.map((edge) => {
           const from = graph.nodes.find((node) => node.id === edge.from);
           const to = graph.nodes.find((node) => node.id === edge.to);
@@ -438,6 +552,7 @@ export default function App() {
           </div>
         );
       })}
+      </div>
 
       {message && (
         <div className="pointer-events-none absolute bottom-4 left-1/2 z-30 -translate-x-1/2 rounded-md border border-white/10 bg-black/70 px-3 py-1.5 text-xs text-white/80 backdrop-blur">

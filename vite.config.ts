@@ -2,19 +2,19 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import {defineConfig, type Connect, type Plugin} from 'vite';
-import {createSourceFieldApp} from './server/sourceFieldServer.ts';
+import {createDeckFlowApp} from './server/deckflowServer.ts';
 
-function sourceFieldApiPlugin(): Plugin {
+function deckFlowApiPlugin(): Plugin {
   return {
-    name: 'sourcefield-api',
+    name: 'deckflow-api',
     configureServer(server) {
       server.middlewares.use(
-        createSourceFieldApp() as unknown as Connect.NextHandleFunction
+        createDeckFlowApp() as unknown as Connect.NextHandleFunction
       );
     },
     configurePreviewServer(server) {
       server.middlewares.use(
-        createSourceFieldApp() as unknown as Connect.NextHandleFunction
+        createDeckFlowApp() as unknown as Connect.NextHandleFunction
       );
     },
   };
@@ -24,7 +24,7 @@ export default defineConfig(() => {
   return {
     // GitHub Pages 项目页在 /<repo>/ 子路径下；本地与 Pages 部署共用同一配置。
     base: process.env.VITE_BASE_PATH || '/',
-    plugins: [react(), tailwindcss(), sourceFieldApiPlugin()],
+    plugins: [react(), tailwindcss(), deckFlowApiPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),

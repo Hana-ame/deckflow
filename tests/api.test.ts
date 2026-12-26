@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import test, { after, before } from 'node:test';
 import type { Server } from 'node:http';
-import { createSourceFieldApp } from '../server/sourceFieldServer.ts';
+import { createDeckFlowApp } from '../server/deckflowServer.ts';
 
-let app: ReturnType<typeof createSourceFieldApp>;
+let app: ReturnType<typeof createDeckFlowApp>;
 let server: Server;
 let baseUrl = '';
 
 before(async () => {
-  app = createSourceFieldApp({ dbPath: ':memory:' });
+  app = createDeckFlowApp({ dbPath: ':memory:' });
   await new Promise<void>((resolve) => {
     server = app.listen(0, '127.0.0.1', () => resolve());
   });
@@ -67,7 +67,7 @@ test('MCP initialize and tools/list', async () => {
     { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test' } },
     1
   );
-  assert.equal(init.result?.serverInfo?.name, 'sourcefield');
+  assert.equal(init.result?.serverInfo?.name, 'deckflow');
 
   const tools = await rpc('tools/list', {}, 2);
   assert.deepEqual(
@@ -111,14 +111,14 @@ test('MCP recall_facts respects dBm limits and upsert adds facts', async () => {
 });
 
 test('pi-runner compatible /fn endpoint runs one round and exposes testCases', async () => {
-  const response = await fetch(`${baseUrl}/fn/sourcefield/agent`, {
+  const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       input: {
         agentId: 'agent-seed',
         model: 'pi-runner/local',
-        prompt: 'SourceField 的强度规则是什么？',
+        prompt: 'DeckFlow 的强度规则是什么？',
       },
     }),
   });
@@ -132,7 +132,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(data.result.toolCalls[0].arguments.dbm, -10);
   assert.ok(data.result.facts.length <= data.result.recallLimit);
 
-  const testResponse = await fetch(`${baseUrl}/fn/sourcefield/agent/test`, {
+  const testResponse = await fetch(`${baseUrl}/fn/deckflow/agent/test`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
@@ -153,7 +153,7 @@ test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the 
     type: 'text',
     x: 120,
     y: 420,
-    text: '统一 DB 事实：SourceField 共享 SQLite，调阅强度由 tool 参数指定',
+    text: '统一 DB 事实：DeckFlow 共享 SQLite，调阅强度由 tool 参数指定',
     createdAt: Date.now(),
   });
   const syncResponse = await fetch(`${baseUrl}/api/sync`, {
@@ -174,7 +174,7 @@ test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the 
         name: 'recall_facts',
         arguments: {
           agentId: 'agent-seed',
-          query: '统一 DB 事实 SourceField 共享 SQLite 调阅强度 tool 参数',
+          query: '统一 DB 事实 DeckFlow 共享 SQLite 调阅强度 tool 参数',
           dbm: -10,
         },
       },
@@ -188,7 +188,7 @@ test('canvas /api/sync and MCP tools share one SQLite DB and dBm comes from the 
   );
   assert.equal(payload.dbm, -10);
 
-  const fnResponse = await fetch(`${baseUrl}/fn/sourcefield/agent`, {
+  const fnResponse = await fetch(`${baseUrl}/fn/deckflow/agent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

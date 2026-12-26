@@ -1,28 +1,29 @@
-# 源场 SourceField
+# DeckFlow
 
-[![CI](https://github.com/Hana-ame/flowdeck/actions/workflows/ci.yml/badge.svg)](https://github.com/Hana-ame/flowdeck/actions/workflows/ci.yml)
-[![Deploy Pages](https://github.com/Hana-ame/flowdeck/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Hana-ame/flowdeck/actions/workflows/deploy-pages.yml)
+[![CI](https://github.com/Hana-ame/deckflow/actions/workflows/ci.yml/badge.svg)](https://github.com/Hana-ame/deckflow/actions/workflows/ci.yml)
+[![Deploy Pages](https://github.com/Hana-ame/deckflow/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/Hana-ame/deckflow/actions/workflows/deploy-pages.yml)
 
 极简事实画布：只有**文本框**和 **Agent 框**两种节点。
 
-- 在线演示（静态页本地回退）：<https://hana-ame.github.io/flowdeck/>
+- 在线演示（静态页本地回退）：<https://hana-ame.github.io/deckflow/>
 - 本机完整服务（含 MCP / pi-runner）：`npm run dev` → <http://127.0.0.1:3000/>
 
-## 最简规则
+## 规则
 
 - **文本框**：只存一条事实。
 - **Agent 框**：填 pi-runner 跑法、写 Prompt、点「执行」。只跑一轮，不把事实拼进 prompt，事实全部由 tools 召回；跑完的答案追加成一个新的普通文本框。
 - **连线**：默认隐藏，hover 任一框才显示有关系的框与 `text → agent` 虚线，线上标 dBm。连线 key 固定为 `src-dst`（如 `text-seed-agent-seed`）。
 - **dBm**：只存在连线上，由 agent 的 tool 调用指定并可随时改（`recall_facts`、`set_dbm`）。0 dBm 最严：召回 1 条、度数上限 2；-10/-20/-30/-40 dBm 依次放宽为召回 1+2k 条、度数上限 2+2k。
 - **出入度控制**：agent 入度超限自动插入隔离中继 Agent 框 + 文本事实框；文本框出度超限自动复制一个同内容文本框承接溢出边。
-- **统一 DB**：画布和所有 tools 共用同一个 SQLite 文件（默认 `data/sourcefield.db`，`SOURCEFIELD_DB_PATH` 可覆盖；测试用 `:memory:`）。
+- **统一 DB**：画布和所有 tools 共用同一个 SQLite 文件（默认 `data/deckflow.db`，`DECKFLOW_DB_PATH` 可覆盖；测试用 `:memory:`）。
+- **画布操作**：拖框顶栏移动；拖空白平移；滚轮缩放；右上角「适应」复位视图。
 - **静态页**：没有后端时自动回退到浏览器本地单轮 runner + localStorage。
 
 ## 接口
 
 MCP JSON-RPC 2.0：`POST /mcp`，工具 `recall_facts`、`set_dbm`、`upsert_fact`、`list_connections`、`get_graph`。
 
-pi-runner 兼容：`POST /fn/sourcefield/agent`，函数模块 `functions/sourcefield/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/sourcefield/agent/test` 在独立内存 DB 上跑 `testCases`。
+pi-runner 兼容：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/deckflow/agent/test` 在独立内存 DB 上跑 `testCases`。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |

@@ -1,5 +1,5 @@
-import { appendAgentResultFact, recallFacts } from './sourceField';
-import type { FieldGraph, RecalledFact } from './sourceField';
+import { appendAgentResultFact, recallFacts } from './deckflow';
+import type { FieldGraph, RecalledFact } from './deckflow';
 
 export interface LocalToolCallLog {
   tool: string;
@@ -50,7 +50,7 @@ function truncate(text: string, maxLength: number): string {
 }
 
 /**
- * Static-hosting fallback (e.g. GitHub Pages) mirroring functions/sourcefield/agent.cjs.
+ * Static-hosting fallback (e.g. GitHub Pages) mirroring functions/deckflow/agent.cjs.
  * It also runs exactly one round and recalls facts only through recallFacts().
  */
 export function runAgentLocally(
