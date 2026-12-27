@@ -301,7 +301,7 @@ test('MCP recall_facts prior weight contributes baseline so established neighbor
       y: 120 + index * 40,
       model: 'sensenova/sensenova-6.8-flash-lite',
       prompt: '无关配置',
-      result: `无关内容 ${index}`,
+      result: index === 0 ? '杂项入口' : `无关内容 ${index}`,
       createdAt: 2 + index,
     });
     edges.push({ key: [id, 'agent-prior-root'], db: -9.542425 });
@@ -311,14 +311,14 @@ test('MCP recall_facts prior weight contributes baseline so established neighbor
     type: 'text',
     x: 300,
     y: 0,
-    text: '规则',
+    text: 'alpha beta gamma delta',
     createdAt: 99,
   });
   try {
     await syncGraph({ version: 1, nodes, edges });
     const recalled = await callTool(
       'recall_facts',
-      { agentId: 'agent-prior-root', db: -40, query: '画布规则 维护 召回 日志' },
+      { agentId: 'agent-prior-root', db: -40, query: 'alpha beta gamma delta epsilon 杂项' },
       22
     );
     assert.equal(recalled.limit, 9);

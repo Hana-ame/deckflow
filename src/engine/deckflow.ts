@@ -284,9 +284,10 @@ function cardText(node: FieldNode): string {
 
 /** Rank every other text/agent card for the target agent. */
 // A normalized incoming edge weight of 1 spread across the 9-edge cap gives
-// each existing neighbor ~2.2 baseline points (~= one 2-char token match), so
-// weak incidental lexical hits do not crowd out established neighbors.
-const PRIOR_BASE_SCORE = 20;
+// each existing neighbor ~8.9 baseline points. Long text cards can match many
+// incidental 2-char query tokens, so the prior must be strong enough to keep
+// established neighbors from being crowded out by weak lexical hits.
+const PRIOR_BASE_SCORE = 80;
 
 export function rankFacts(
   graph: FieldGraph,
