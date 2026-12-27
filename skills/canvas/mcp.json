@@ -3,7 +3,7 @@
     "canvas": {
       "url": "${DECKFLOW_MCP_URL}",
       "exposure": "deferred",
-      "description": "Shared fact canvas MCP: recall_facts (agent facts + recall dB), set_db (edge dB), set_position (node coordinates)."
+      "description": "Shared fact canvas MCP: recall_facts (agent facts + recall dB), set_db (edge dB), set_position (node coordinates), ask_root_agent (ask the root agent a question)."
     }
   }
 }

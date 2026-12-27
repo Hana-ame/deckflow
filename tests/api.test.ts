@@ -205,7 +205,7 @@ test('health and initial state expose self-knowledge texts + one agent + one lat
   assert.doesNotMatch(JSON.stringify(state.graph), /deckflow/i);
 });
 
-test('MCP exposes exactly recall_facts, set_db and set_position', async () => {
+test('MCP exposes recall_facts, set_db, set_position and ask_root_agent', async () => {
   const init = await rpc(
     'initialize',
     { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test' } },
@@ -216,7 +216,7 @@ test('MCP exposes exactly recall_facts, set_db and set_position', async () => {
   const tools = await rpc('tools/list', {}, 2);
   assert.deepEqual(
     tools.result?.tools?.map((tool) => tool.name),
-    ['recall_facts', 'set_db', 'set_position']
+    ['recall_facts', 'set_db', 'set_position', 'ask_root_agent']
   );
 });
 
@@ -601,4 +601,64 @@ test('canvas /api/sync and MCP recall share one SQLite DB', async () => {
   );
   assert.ok(payload.facts.some((fact: any) => fact.id === 'text-shared-db'));
   assert.equal(payload.db, -10);
+});
+
+test('HTTP /api/ask and MCP ask_root_agent run the root agent with system prompt first', async () => {
+  const graph = await getGraph();
+  graph.nodes.push({
+    id: 'root',
+    type: 'agent',
+    x: 0,
+    y: 0,
+    model: 'sensenova/sensenova-6.8-flash-lite',
+    prompt: '系统提示：按画布规则回答',
+    createdAt: 90,
+  });
+  await syncGraph(graph);
+
+  nextToolDbs = [];
+  const missing = await fetch(`${baseUrl}/api/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question: '   ' }),
+  });
+  assert.equal(missing.status, 400);
+  assert.equal(((await missing.json()) as any).ok, false);
+
+  const question = '用户问题：这个画布是什么？';
+  const response = await fetch(`${baseUrl}/api/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ question }),
+  });
+  const data = (await response.json()) as any;
+  assert.equal(response.status, 200);
+  assert.equal(data.ok, true);
+  assert.equal(data.rootAgentId, 'root');
+  assert.equal(data.question, question);
+  assert.equal(data.result.agentId, 'root');
+  assert.equal(data.result.prompt, `系统提示：按画布规则回答\n\n${question}`);
+  assert.match(data.result.answer, /^fake pi-runner answer model=sensenova\/sensenova-6\.8-flash-lite$/);
+  assert.match(
+    String(lastPromptBody.message),
+    /用户 Prompt：\n系统提示：按画布规则回答\n\n用户问题：这个画布是什么？/
+  );
+  const resultNode = data.graph.nodes.find((node: any) => node.id === data.result.resultFactId);
+  assert.equal(resultNode?.text, data.result.answer);
+  const logsResponse = await fetch(`${baseUrl}/api/query-logs?agentId=root&limit=5`);
+  const logs = ((await logsResponse.json()) as any).logs;
+  const log = logs.at(-1);
+  assert.equal(log.agentId, 'root');
+  assert.equal(log.prompt, data.result.prompt);
+  assert.equal(log.resultFactId, data.result.resultFactId);
+
+  const viaMcp = await callTool('ask_root_agent', { question: '第二个问题？' }, 50);
+  assert.equal(viaMcp.ok, true);
+  assert.equal(viaMcp.rootAgentId, 'root');
+  assert.equal(viaMcp.question, '第二个问题？');
+  assert.equal(viaMcp.prompt, '系统提示：按画布规则回答\n\n第二个问题？');
+  assert.match(viaMcp.result.answer, /^fake pi-runner answer/);
+  assert.ok(viaMcp.result.queryId);
+  assert.equal(typeof viaMcp.result.resultFactId, 'string');
+  nextToolDbs = [-20];
 });

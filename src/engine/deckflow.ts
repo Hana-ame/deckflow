@@ -164,7 +164,7 @@ export function createInitialGraph(): FieldGraph {
         type: 'text',
         x: 420,
         y: 190,
-        text: 'MCP 三个工具：recall_facts 按 agent + dB 召回其他卡片并写连线 dB；set_db 改连线 dB；set_position 改卡片坐标，与画布拖动共用同一坐标。',
+        text: 'MCP 工具：recall_facts 按 agent + dB 召回其他卡片并写连线 dB；set_db 改连线 dB；set_position 改卡片坐标；ask_root_agent 向 root agent 提问（等价 HTTP POST /api/ask）。',
         createdAt: now + 4,
       },
       {
@@ -199,6 +199,28 @@ export function createInitialGraph(): FieldGraph {
       },
     ],
   };
+}
+
+/**
+ * Root agent for external questions: explicit id "root" first, otherwise the
+ * topmost (then leftmost) agent that has no incoming agent -> agent edge.
+ */
+export function resolveRootAgent(graph: FieldGraph): FieldNode | null {
+  const agents = graph.nodes.filter((node) => node.type === 'agent');
+  if (!agents.length) return null;
+  const explicit = agents.find((node) => node.id === 'root');
+  if (explicit) return explicit;
+  const agentIds = new Set(agents.map((node) => node.id));
+  const hasAgentParent = new Set(
+    graph.edges
+      .filter((edge) => agentIds.has(edge.key[0]) && agentIds.has(edge.key[1]))
+      .map((edge) => edge.key[1])
+  );
+  const roots = agents.filter((node) => !hasAgentParent.has(node.id));
+  const pool = roots.length ? roots : agents;
+  return [...pool].sort(
+    (a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id)
+  )[0];
 }
 
 export function isFieldGraph(value: unknown): value is FieldGraph {

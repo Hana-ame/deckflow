@@ -7,6 +7,7 @@ import {
   edgeKey,
   normalizeRecallDb,
   recallFacts,
+  resolveRootAgent,
   setEdgeDb,
   setNodePosition,
 } from '../src/engine/deckflow.ts';
@@ -152,4 +153,47 @@ test('appendAgentResultFact adds a standalone text fact below the producing agen
   assert.ok(appended.node.y > appended.graph.nodes.find((node) => node.id === 'agent-seed')!.y + 180);
   assert.equal(appended.graph.nodes.length, graph.nodes.length + 1);
   assert.equal(appended.graph.edges.length, 1);
+});
+
+test('root agent: explicit id root first, otherwise topmost rootless agent', () => {
+  const graph = createInitialGraph();
+  assert.equal(resolveRootAgent(graph)?.id, 'agent-seed');
+
+  graph.nodes.push(
+    {
+      id: 'agent-child',
+      type: 'agent',
+      x: 0,
+      y: 0,
+      model: 'pi-runner/local',
+      prompt: 'child',
+      createdAt: 3,
+    },
+    {
+      id: 'agent-lower',
+      type: 'agent',
+      x: 0,
+      y: 100,
+      model: 'pi-runner/local',
+      prompt: 'lower',
+      createdAt: 4,
+    }
+  );
+  graph.edges.push({ key: ['agent-seed', 'agent-child'], db: -10 });
+  // agent-child has an incoming agent edge, so the topmost rootless agent is agent-lower.
+  assert.equal(resolveRootAgent(graph)?.id, 'agent-lower');
+
+  graph.nodes.push({
+    id: 'root',
+    type: 'agent',
+    x: 999,
+    y: 999,
+    model: 'pi-runner/local',
+    prompt: 'root prompt',
+    createdAt: 5,
+  });
+  assert.equal(resolveRootAgent(graph)?.id, 'root');
+
+  graph.nodes = graph.nodes.filter((node) => node.type !== 'agent');
+  assert.equal(resolveRootAgent(graph), null);
 });

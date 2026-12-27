@@ -12,6 +12,7 @@ import {
   normalizeRecallDb,
   normalizeEdgeDb,
   recallFacts,
+  resolveRootAgent,
   setEdgeDb,
   setNodePosition,
 } from '../src/engine/deckflow.ts';
@@ -118,6 +119,18 @@ const MCP_TOOLS = [
         y: { type: 'number', description: '新的 y 坐标' },
       },
       required: ['nodeId', 'x', 'y'],
+    },
+  },
+  {
+    name: 'ask_root_agent',
+    description:
+      '向画布的 root agent 提一个问题：root 优先取 id=root 的 agent，否则取最靠上且没有 agent 入边的 agent。把 root.prompt（system prompt）放最前、用户问题放最后统一拼接后执行一轮，返回答案与查询日志 id；等价于 HTTP POST /api/ask。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: '用户问题' },
+      },
+      required: ['question'],
     },
   },
 ];
@@ -452,9 +465,64 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     };
   }
 
+  async function askRootAgent(
+    questionInput: unknown,
+    baseUrl: string
+  ): Promise<{ status: number; body: Record<string, any> }> {
+    const question = typeof questionInput === 'string' ? questionInput.trim() : '';
+    if (!question) {
+      return { status: 400, body: { ok: false, error: 'question is required' } };
+    }
+    const root = resolveRootAgent(db.readGraph());
+    if (!root) {
+      return { status: 400, body: { ok: false, error: 'No agent card to ask' } };
+    }
+    if (activeAgentRuns.has(root.id)) {
+      return {
+        status: 409,
+        body: { ok: false, error: `Root agent is already running: ${root.id}`, rootAgentId: root.id },
+      };
+    }
+    const rootPrompt = typeof root.prompt === 'string' ? root.prompt.trim() : '';
+    const prompt = [rootPrompt, question].filter(Boolean).join('\n\n');
+    const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        input: {
+          agentId: root.id,
+          model: root.model,
+          prompt,
+        },
+      }),
+    });
+    const raw = await response.text();
+    let payload: Record<string, any>;
+    try {
+      const parsed = JSON.parse(raw);
+      payload = parsed && typeof parsed === 'object' ? parsed : { ok: false, error: String(parsed) };
+    } catch {
+      payload = { ok: false, error: raw.slice(0, 500) || `HTTP ${response.status}` };
+    }
+    return {
+      status: response.status,
+      body: { ...payload, rootAgentId: root.id, question },
+    };
+  }
+
   app.get('/api/state', (_req, res) => {
     const graph = db.readGraph();
     res.json({ ok: true, graph, stats: graphStats(graph) });
+  });
+
+  app.post('/api/ask', async (req, res) => {
+    try {
+      const baseUrl = `${req.protocol}://${req.get('host')}`;
+      const asked = await askRootAgent(req.body?.question, baseUrl);
+      res.status(asked.status).json(asked.body);
+    } catch (error) {
+      res.status(500).json({ ok: false, error: String(error) });
+    }
   });
 
   app.get('/api/query-logs', (req, res) => {
@@ -608,7 +676,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     });
   });
 
-  app.post('/mcp', (req, res) => {
+  app.post('/mcp', async (req, res) => {
     const rpc = req.body as JsonRpcRequest;
     const id = rpc?.id ?? null;
     const method = rpc?.method ?? '';
@@ -634,9 +702,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         result: {
           protocolVersion: '2025-03-26',
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'canvas', version: '0.2.0' },
+          serverInfo: { name: 'canvas', version: '0.3.0' },
           instructions:
-            'Shared fact canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards and set their edge dB), set_db (change an existing [src, dst] edge dB), and set_position (move a node x/y; canvas dragging writes the same DB coordinates).',
+            'Shared fact canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards and set their edge dB), set_db (change an existing [src, dst] edge dB), set_position (move a node x/y; canvas dragging writes the same DB coordinates), and ask_root_agent (ask the canvas root agent one question; HTTP equivalent POST /api/ask with {"question":"..."}). Root is the agent with id "root", otherwise the topmost agent with no incoming agent -> agent edge.',
         },
       });
       return;
@@ -659,6 +727,34 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           arguments?: Record<string, unknown>;
         };
         if (!params.name) throw new Error('tools/call requires params.name');
+        if (params.name === 'ask_root_agent') {
+          const baseUrl = `${req.protocol}://${req.get('host')}`;
+          const asked = await askRootAgent(params.arguments?.question, baseUrl);
+          if (!asked.body?.ok) {
+            throw new Error(
+              String(asked.body?.error || `ask_root_agent failed: HTTP ${asked.status}`)
+            );
+          }
+          const result = asked.body.result ?? {};
+          const payload = {
+            ok: true,
+            rootAgentId: asked.body.rootAgentId,
+            question: asked.body.question,
+            prompt: typeof result.prompt === 'string' ? result.prompt : null,
+            result,
+            stats: asked.body.stats ?? null,
+          };
+          res.json({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [{ type: 'text', text: JSON.stringify(payload) }],
+              structuredContent: payload,
+              isError: false,
+            },
+          });
+          return;
+        }
         const payload = callTool(db, params.name, params.arguments ?? {});
         res.json({
           jsonrpc: '2.0',
