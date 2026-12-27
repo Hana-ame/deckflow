@@ -1,6 +1,6 @@
 import { Bot, FileText, Loader2, Play, Plus, Trash2 } from 'lucide-react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ChangeEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   addManualNode,
   cloneGraph,
@@ -40,6 +40,39 @@ function edgePath(from: FieldNode, to: FieldNode) {
     labelX: (x1 + x2) / 2,
     labelY: (y1 + y2) / 2 - 8,
   };
+}
+
+function AutoHeightTextarea({
+  ariaLabel,
+  value,
+  onChange,
+  placeholder,
+  className,
+}: {
+  ariaLabel: string;
+  value: string;
+  onChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
+  placeholder?: string;
+  className?: string;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+  return (
+    <textarea
+      ref={ref}
+      aria-label={ariaLabel}
+      value={value}
+      onChange={onChange}
+      rows={2}
+      placeholder={placeholder}
+      className={`overflow-hidden ${className ?? ''}`}
+    />
+  );
 }
 
 export default function App() {
@@ -381,11 +414,10 @@ export default function App() {
                   <Trash2 size={12} />
                 </button>
               </div>
-              <textarea
-                aria-label="文本"
+              <AutoHeightTextarea
+                ariaLabel="文本"
                 value={hideHiddenBrand(node.text ?? '')}
                 onChange={(event) => updateNode(node.id, { text: event.target.value })}
-                rows={2}
                 placeholder="路径 + 标题…"
                 className="block w-full resize-none bg-transparent px-3 py-2.5 text-[13px] leading-5 text-white/85 outline-none placeholder:text-white/25"
               />
@@ -438,11 +470,10 @@ export default function App() {
                 placeholder="provider/model"
                 className="w-full rounded-md border border-white/10 bg-black/20 px-2.5 py-1.5 text-xs text-white/85 outline-none placeholder:text-white/25 focus:border-violet-400/60"
               />
-              <textarea
-                aria-label="Prompt"
+              <AutoHeightTextarea
+                ariaLabel="Prompt"
                 value={hideHiddenBrand(node.prompt ?? '')}
                 onChange={(event) => updateNode(node.id, { prompt: event.target.value })}
-                rows={3}
                 placeholder="Prompt"
                 className="w-full resize-none rounded-md border border-white/10 bg-black/20 px-2.5 py-2 text-xs leading-5 text-white/85 outline-none placeholder:text-white/25 focus:border-violet-400/60"
               />
