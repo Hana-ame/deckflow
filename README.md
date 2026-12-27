@@ -32,13 +32,16 @@ curl -s http://127.0.0.1:3000/mcp \
 
 pi-runner 对接：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/deckflow/agent/test` 在独立内存 DB 上跑 `testCases`。执行时每次创建临时 workspace（默认 `data/agent-workspaces/<runId>`，可用 `DECKFLOW_AGENT_WORKSPACE_ROOT` 覆盖），写入 `.pi/mcp.json`（DeckFlow `/mcp`，`exposure: direct`）与 `.pi/settings.json`（`defaultTools` 只留两个 DeckFlow MCP 工具），再调用 pi-runner 的 `POST /pi/admin/sessions/deckflow/<runId>/prompt`（`backend=pi`、`toolProfile=full` 让 MCP 工具可用、`workdir` 指向该临时目录、`provider`/`model` 来自卡片），轮询 `/state` 取 `outputText`，最后 `/reset` 清场并删除临时目录。默认 pi-runner 地址 `http://127.0.0.1:4000`，可用 `DECKFLOW_PI_RUNNER_URL` / `DECKFLOW_PI_RUNNER_ADMIN_KEY` / `DECKFLOW_PI_TIMEOUT_MS` 覆盖；测试与 CI 使用 `tests/fixtures/fake-pi-runner.cjs` 桩。
 
+查询轨迹日志：每次 `POST /fn/deckflow/agent` 查询都会向 `DECKFLOW_QUERY_LOG_PATH`（默认 `data/query-log.jsonl`）追加一条 JSONL 记录，含 `id`、`status`、`agentId`、`model`、`prompt`、`answer`、`dbm`、`calls[{dbm, factIds}]`、`trajectory`（按时间记录 `recall_facts` / `set_dbm` 调用及返回）、`resultFactId` 与 `edges`（该 agent 查询结束时的入边 `[key, dbm]`）。可通过 `GET /api/query-logs?limit=50&agentId=<id>` 读取，用于回看召回轨迹、分析任务实际需要哪些 text 参考资料并调整/回放 dBm 关系。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/health` | 存活与图统计 |
 | `GET` | `/api/state` | 读取当前图 |
+| `GET` | `/api/query-logs` | 查询轨迹日志（`?limit=50&agentId=`） |
 | `POST` | `/api/sync` | 画布写入统一 DB |
 | `POST` | `/mcp` | MCP JSON-RPC 2.0（`recall_facts`、`set_dbm`） |
-| `POST` | `/fn/:folder/:name` | pi-runner 函数入口 |
+| `POST` | `/fn/:folder/:name` | pi-runner 函数入口（同时写查询轨迹日志） |
 | `POST` | `/fn/:folder/:name/test` | 运行函数 `testCases` |
 
 ## 开发

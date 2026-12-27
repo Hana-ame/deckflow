@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -28,6 +29,8 @@ interface JsonRpcRequest {
 export interface DeckFlowAppOptions {
   /** SQLite file path; defaults to DECKFLOW_DB_PATH or data/deckflow.db. Use ':memory:' for tests. */
   dbPath?: string;
+  /** JSONL query trajectory log path; defaults to DECKFLOW_QUERY_LOG_PATH or data/query-log.jsonl. */
+  queryLogPath?: string;
 }
 
 interface AgentRecallCall {
@@ -35,10 +38,27 @@ interface AgentRecallCall {
   factIds: string[];
 }
 
+interface AgentRunEvent {
+  at: string;
+  tool: 'recall_facts' | 'set_dbm';
+  arguments: Record<string, unknown>;
+  returned?: number;
+  factIds?: string[];
+  result?: unknown;
+}
+
 interface AgentRunState {
+  startedAt: string;
   dbm: number | null;
   factIds: Set<string>;
   calls: AgentRecallCall[];
+  events: AgentRunEvent[];
+}
+
+interface AgentRunSummary {
+  dbm: number | null;
+  calls: AgentRecallCall[];
+  events: AgentRunEvent[];
 }
 
 interface ContextOptions {
@@ -84,6 +104,48 @@ const MCP_TOOLS = [
   },
 ];
 
+interface QueryLogRecord {
+  id: string;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  status: 'ok' | 'error';
+  agentId: string | null;
+  model: string | null;
+  prompt: string;
+  answer: string;
+  dbm: number | null;
+  calls: AgentRecallCall[];
+  trajectory: AgentRunEvent[];
+  resultFactId: string | null;
+  edges: Array<{ key: [string, string]; dbm: number }>;
+  error: string | null;
+}
+
+function appendQueryLog(logPath: string, record: QueryLogRecord) {
+  fs.mkdirSync(path.dirname(logPath), { recursive: true });
+  fs.appendFileSync(logPath, `${JSON.stringify(record)}\n`, 'utf8');
+}
+
+function readQueryLogs(
+  logPath: string,
+  options: { limit: number; agentId?: string }
+): QueryLogRecord[] {
+  if (!fs.existsSync(logPath)) return [];
+  const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
+  const logs: QueryLogRecord[] = [];
+  for (const line of lines) {
+    try {
+      const record = JSON.parse(line) as QueryLogRecord;
+      if (options.agentId && record.agentId !== options.agentId) continue;
+      logs.push(record);
+    } catch {
+      // Ignore a partially-written trailing line.
+    }
+  }
+  return logs.slice(-options.limit);
+}
+
 export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
@@ -96,6 +158,11 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   );
   app.locals.db = db;
   app.locals.dbPath = options.dbPath ?? process.env.DECKFLOW_DB_PATH ?? 'data/deckflow.db';
+  const queryLogPath =
+    options.queryLogPath ??
+    process.env.DECKFLOW_QUERY_LOG_PATH ??
+    path.resolve(process.cwd(), 'data', 'query-log.jsonl');
+  app.locals.queryLogPath = queryLogPath;
 
   // Per-agent run state shared by the canvas MCP endpoint and the /fn wrapper.
   // This is how the last recall_facts dBm used to reach the conclusion becomes authoritative.
@@ -133,6 +200,13 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         activeRun.dbm = result.dbm;
         activeRun.calls.push({ dbm: result.dbm, factIds });
         for (const factId of factIds) activeRun.factIds.add(factId);
+        activeRun.events.push({
+          at: new Date().toISOString(),
+          tool: 'recall_facts',
+          arguments: { agentId, dbm: result.dbm },
+          returned: factIds.length,
+          factIds,
+        });
       }
 
       return { ...result, graph: undefined };
@@ -145,6 +219,16 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         dbm: args.dbm,
       });
       targetDb.writeGraph(result.graph);
+      const targetAgentId = Array.isArray(result.key) ? String(result.key[1] ?? '') : '';
+      const activeRun = targetAgentId ? activeAgentRuns.get(targetAgentId) : undefined;
+      if (activeRun) {
+        activeRun.events.push({
+          at: new Date().toISOString(),
+          tool: 'set_dbm',
+          arguments: { key: result.key, dbm: result.edge.dbm },
+          result: { changed: result.changed },
+        });
+      }
       return {
         key: result.key,
         dbm: result.edge.dbm,
@@ -174,13 +258,19 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       mcpCall: async (toolName: string, args?: Record<string, unknown>) =>
         callTool(targetDb, toolName, args ?? {}),
       beginAgentRun: (agentId: string) => {
-        activeAgentRuns.set(agentId, { dbm: null, factIds: new Set(), calls: [] });
+        activeAgentRuns.set(agentId, {
+          startedAt: new Date().toISOString(),
+          dbm: null,
+          factIds: new Set(),
+          calls: [],
+          events: [],
+        });
       },
       getAgentRunState: (agentId: string) => snapshot(agentId),
-      finalizeAgentRun: (agentId: string) => {
+      finalizeAgentRun: (agentId: string): AgentRunSummary => {
         const run = activeAgentRuns.get(agentId);
         activeAgentRuns.delete(agentId);
-        if (!run) return { dbm: null, calls: [] as AgentRecallCall[] };
+        if (!run) return { dbm: null, calls: [] as AgentRecallCall[], events: [] };
         if (run.dbm !== null) {
           // The final conclusion dBm applies to every edge touched during this run.
           const graph = targetDb.readGraph();
@@ -203,6 +293,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
             dbm: call.dbm,
             factIds: [...call.factIds],
           })),
+          events: run.events.map((event) => ({ ...event })),
         };
       },
     };
@@ -211,6 +302,21 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   app.get('/api/state', (_req, res) => {
     const graph = db.readGraph();
     res.json({ ok: true, graph, stats: graphStats(graph) });
+  });
+
+  app.get('/api/query-logs', (req, res) => {
+    const rawLimit = Number(req.query.limit ?? 50);
+    const limit = Number.isFinite(rawLimit)
+      ? Math.min(500, Math.max(1, Math.floor(rawLimit)))
+      : 50;
+    const agentId =
+      typeof req.query.agentId === 'string' && req.query.agentId ? req.query.agentId : undefined;
+    try {
+      const logs = readQueryLogs(queryLogPath, { limit, agentId });
+      res.json({ ok: true, logPath: queryLogPath, logs });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: String(error) });
+    }
   });
 
   app.post('/api/sync', (req, res) => {
@@ -326,9 +432,22 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       return;
     }
 
+    const queryId = crypto.randomUUID();
+    const startedAt = new Date();
+    const startedMs = startedAt.getTime();
+    let inputAgentId = '';
+    let queryModel: string | null = null;
+    let queryPrompt = '';
+    let finalized: AgentRunSummary | null = null;
+    let resultRecord: Record<string, unknown> = {};
+    let queryError: string | null = null;
+
     try {
       const input =
         req.body?.input && typeof req.body.input === 'object' ? req.body.input : {};
+      inputAgentId = typeof input.agentId === 'string' ? input.agentId : '';
+      queryModel = typeof input.model === 'string' ? input.model : null;
+      queryPrompt = typeof input.prompt === 'string' ? input.prompt : '';
       delete requireFromHere.cache[fnPath];
       const fnModule = requireFromHere(fnPath) as {
         main?: (input: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -339,17 +458,15 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       }
 
       const baseUrl = `${req.protocol}://${req.get('host')}`;
-      const inputAgentId = typeof input.agentId === 'string' ? input.agentId : '';
       const ctx = createContext(db, { baseUrl });
       if (inputAgentId) ctx.beginAgentRun(inputAgentId);
-      let finalized: { dbm: number | null; calls: AgentRecallCall[] } | null = null;
       let result: unknown;
       try {
         result = await fnModule.main(input, ctx);
       } finally {
         finalized = inputAgentId ? ctx.finalizeAgentRun(inputAgentId) : null;
       }
-      const resultRecord =
+      resultRecord =
         result && typeof result === 'object'
           ? (result as Record<string, unknown>)
           : {};
@@ -380,10 +497,48 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         db.writeGraph(appended.graph);
         resultRecord.resultFactId = appended.node.id;
       }
+      resultRecord.queryId = queryId;
       const graph = db.readGraph();
       res.json({ ok: true, result: resultRecord, graph, stats: graphStats(graph) });
     } catch (error) {
-      res.status(500).json({ ok: false, error: String(error) });
+      queryError = String(error);
+      res.status(500).json({ ok: false, error: queryError });
+    } finally {
+      const graph = db.readGraph();
+      const loggedAgentId =
+        typeof resultRecord.agentId === 'string' && resultRecord.agentId
+          ? resultRecord.agentId
+          : inputAgentId || null;
+      const logRecord: QueryLogRecord = {
+        id: queryId,
+        startedAt: startedAt.toISOString(),
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedMs,
+        status: queryError ? 'error' : 'ok',
+        agentId: loggedAgentId,
+        model: queryModel,
+        prompt: queryPrompt,
+        answer: typeof resultRecord.answer === 'string' ? resultRecord.answer : '',
+        dbm: finalized?.dbm ?? null,
+        calls: (finalized?.calls ?? []).map((call) => ({
+          dbm: call.dbm,
+          factIds: [...call.factIds],
+        })),
+        trajectory: (finalized?.events ?? []).map((event) => ({ ...event })),
+        resultFactId:
+          typeof resultRecord.resultFactId === 'string' ? resultRecord.resultFactId : null,
+        edges: loggedAgentId
+          ? graph.edges
+              .filter((edge) => edge.key[1] === loggedAgentId)
+              .map((edge) => ({ key: edge.key, dbm: edge.dbm }))
+          : [],
+        error: queryError,
+      };
+      try {
+        appendQueryLog(queryLogPath, logRecord);
+      } catch {
+        // Logging must not turn a completed query into an HTTP failure.
+      }
     }
   });
 

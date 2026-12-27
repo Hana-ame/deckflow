@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import test, { after, before } from 'node:test';
 import type { Server } from 'node:http';
 import { createDeckFlowApp } from '../server/deckflowServer.ts';
@@ -9,6 +12,8 @@ let server: Server;
 let mockPiRunner: Server;
 let baseUrl = '';
 let previousPiRunnerUrl: string | undefined;
+let testLogDir = '';
+let queryLogPath = '';
 let lastPromptBody: Record<string, any> = {};
 let nextToolDbms = [-20];
 const pollCounts = new Map<string, number>();
@@ -101,7 +106,9 @@ before(async () => {
   process.env.DECKFLOW_PI_RUNNER_URL = `http://127.0.0.1:${mockAddress.port}`;
   process.env.DECKFLOW_PI_TIMEOUT_MS = '5000';
 
-  app = createDeckFlowApp({ dbPath: ':memory:' });
+  testLogDir = fs.mkdtempSync(path.join(os.tmpdir(), 'deckflow-query-log-'));
+  queryLogPath = path.join(testLogDir, 'query-log.jsonl');
+  app = createDeckFlowApp({ dbPath: ':memory:', queryLogPath });
   await new Promise<void>((resolve) => {
     server = app.listen(0, '127.0.0.1', () => resolve());
   });
@@ -121,6 +128,7 @@ after(async () => {
     mockPiRunner.close((error) => (error ? reject(error) : resolve()));
   });
   (app.locals.db as { close: () => void }).close();
+  fs.rmSync(testLogDir, { recursive: true, force: true });
 });
 
 async function rpc(method: string, params: Record<string, unknown>, id: number) {
@@ -314,6 +322,35 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   );
   assert.ok(recalledEdges.length > 0);
   assert.ok(recalledEdges.every((edge: any) => edge.dbm === -20));
+
+  const logsResponse = await fetch(
+    `${baseUrl}/api/query-logs?agentId=agent-seed&limit=10`
+  );
+  const logData = (await logsResponse.json()) as any;
+  assert.equal(logsResponse.status, 200);
+  assert.equal(logData.ok, true);
+  assert.equal(logData.logPath, queryLogPath);
+  assert.ok(logData.logs.length >= 1);
+  const queryLog = logData.logs.at(-1);
+  assert.equal(queryLog.id, data.result.queryId);
+  assert.equal(queryLog.status, 'ok');
+  assert.equal(queryLog.agentId, 'agent-seed');
+  assert.equal(queryLog.model, 'sensenova/sensenova-6.8-flash-lite');
+  assert.equal(queryLog.prompt, 'DeckFlow 的强度规则是什么？');
+  assert.equal(queryLog.answer, data.result.answer);
+  assert.equal(queryLog.dbm, -20);
+  assert.deepEqual(queryLog.calls.map((call: any) => call.dbm), [-10, -20]);
+  assert.ok(queryLog.calls[1].factIds.length > 0);
+  assert.equal(queryLog.trajectory.length, 2);
+  assert.ok(
+    queryLog.trajectory.every(
+      (event: any) =>
+        event.tool === 'recall_facts' && event.arguments.agentId === 'agent-seed'
+    )
+  );
+  assert.equal(queryLog.resultFactId, data.result.resultFactId);
+  assert.ok(queryLog.edges.length > 0);
+  assert.ok(queryLog.edges.every((edge: any) => edge.dbm === -20));
 
   const testResponse = await fetch(`${baseUrl}/fn/deckflow/agent/test`, {
     method: 'POST',
