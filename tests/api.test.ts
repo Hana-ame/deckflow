@@ -230,7 +230,8 @@ test('MCP recall_facts uses agent + dB to recall other text/agent cards', async 
       y: 520,
       model: 'sensenova/sensenova-6.8-flash-lite',
       prompt: '测试召回 agent 卡片 强度规则',
-      result: '测试召回 agent 卡片 结果',
+      result:
+        '先用 recall_facts 召回画布上的说明卡片，再简要介绍这个画布的规则和用法。测试召回 agent 卡片',
       createdAt: 10,
     },
     {
