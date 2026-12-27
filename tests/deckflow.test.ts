@@ -12,12 +12,15 @@ import {
 } from '../src/engine/deckflow.ts';
 import type { FieldNode } from '../src/engine/deckflow.ts';
 
-test('initial graph: one text, one agent, one latent edge', () => {
+test('initial graph: self-knowledge text cards + one agent + one latent edge without product name', () => {
   const graph = createInitialGraph();
-  assert.equal(graph.nodes.length, 2);
-  assert.equal(graph.nodes.filter((node) => node.type === 'text').length, 1);
+  assert.equal(graph.nodes.filter((node) => node.type === 'text').length, 7);
   assert.equal(graph.nodes.filter((node) => node.type === 'agent').length, 1);
+  assert.equal(graph.nodes.length, 8);
   assert.equal(graph.edges.length, 1);
+  assert.equal(graph.nodes.some((node) => node.id === 'text-self-mcp'), true);
+  assert.equal(graph.nodes.some((node) => node.id === 'text-self-log'), true);
+  assert.doesNotMatch(JSON.stringify(graph), /deckflow/i);
   const edge = graph.edges[0];
   assert.deepEqual(edge.key, edgeKey('text-seed', 'agent-seed'));
   assert.deepEqual(edge.key, ['text-seed', 'agent-seed']);
@@ -54,7 +57,7 @@ test('setNodePosition changes a node coordinate and validates input', () => {
   const graph = createInitialGraph();
   const moved = setNodePosition(graph, { nodeId: 'text-seed', x: 123, y: 456 });
   assert.equal(moved.changed, true);
-  assert.deepEqual(moved.previous, { x: 50, y: 150 });
+  assert.deepEqual(moved.previous, { x: 50, y: 40 });
   assert.equal(moved.node.x, 123);
   assert.equal(moved.node.y, 456);
   assert.throws(
@@ -119,16 +122,18 @@ test('recall_facts picks other text/agent cards and writes their edge dB', () =>
 
 test('agent-to-agent edges can have their dB changed later', () => {
   const graph = createInitialGraph();
+  graph.nodes.find((node) => node.id === 'agent-seed')!.prompt =
+    '测试中继 agent 卡片 唯一暗号';
   graph.nodes.push({
     id: 'agent-other',
     type: 'agent',
     x: 520,
     y: 520,
     model: 'pi-runner/local',
-    prompt: '测试中继 agent 卡片',
+    prompt: '测试中继 agent 卡片 唯一暗号',
     createdAt: 2,
   });
-  const recalled = recallFacts(graph, { agentId: 'agent-seed', db: -10 });
+  const recalled = recallFacts(graph, { agentId: 'agent-seed', db: 0 });
   const key = ['agent-other', 'agent-seed'];
   const changed = setEdgeDb(recalled.graph, { key, db: -30 });
   assert.deepEqual(changed.key, key);
@@ -145,6 +150,6 @@ test('appendAgentResultFact adds a standalone text fact below the producing agen
   assert.equal('origin' in appended.node, false);
   assert.equal('db' in appended.node, false);
   assert.ok(appended.node.y > appended.graph.nodes.find((node) => node.id === 'agent-seed')!.y + 180);
-  assert.equal(appended.graph.nodes.length, 3);
+  assert.equal(appended.graph.nodes.length, graph.nodes.length + 1);
   assert.equal(appended.graph.edges.length, 1);
 });

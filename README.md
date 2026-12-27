@@ -8,6 +8,7 @@
 ## 规则
 
 - **text 卡片**：最简文本框，只存一段文本；用来整理知识库时只写 `知识 path + 标题`（短文本）。
+- **默认初始画布**：7 张关于本画布自身规则的短文本卡（卡片类型、画布操作、Agent 执行、MCP 三工具、dB 规则、知识库卡片写法、查询轨迹日志，不出现项目名称）+ 1 张 agent 卡 + 1 条 latent edge。网页标题、meta 与页面内不显示项目名称；画布修改即时写库，不内建撤销功能。
 - **agent 卡片**：模型（`provider/model`，默认 `sensenova/sensenova-6.8-flash-lite`）+ Prompt + 执行按钮。执行只跑一轮：通过本机 pi-runner 的 `pi` 后端（`backend=pi`、provider/model 来自卡片）运行；pi 保留默认基础工具 `read` / `bash` / `edit` / `write`，DeckFlow MCP 说明放在 workspace 的 skill `skills/deckflow/SKILL.md` 中，MCP 配置随 skill 以 `exposure: deferred` 挂载，只在任务需要时通过 `tool_search` 加载 `recall_facts` / `set_db` / `set_position`。agent 自己决定 dB 并调取事实（可多次调整）；**以最终得出结论所用的 dB 为准**，同一轮触及的连线统一写为该 dB；答案最后追加为一条普通 text 卡片。
 - **画布**：拖卡片移动；拖空白无限平移；滚轮缩放。hover 卡片时高亮相关卡片并显示连线与 dB。
 - **连线 key**：二元数组 `[src, dst]`（如 `["text-seed", "agent-seed"]`）；来源可以是 text 或 agent 卡片，目标是 agent 卡片。

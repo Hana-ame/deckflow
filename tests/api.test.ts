@@ -189,14 +189,18 @@ async function syncGraph(graph: any) {
   assert.equal(response.status, 200);
 }
 
-test('health and initial state expose one text + one agent + one latent edge', async () => {
+test('health and initial state expose self-knowledge texts + one agent + one latent edge', async () => {
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /deckflow/i);
+
   const health = (await (await fetch(`${baseUrl}/health`)).json()) as any;
   assert.equal(health.ok, true);
-  assert.deepEqual(health.stats, { texts: 1, agents: 1, edges: 1 });
+  assert.deepEqual(health.stats, { texts: 7, agents: 1, edges: 1 });
 
   const state = (await (await fetch(`${baseUrl}/api/state`)).json()) as any;
-  assert.equal(state.graph.nodes.length, 2);
+  assert.equal(state.graph.nodes.length, 8);
   assert.equal(state.graph.edges.length, 1);
+  assert.doesNotMatch(JSON.stringify(state.graph), /deckflow/i);
 });
 
 test('MCP exposes exactly recall_facts, set_db and set_position', async () => {
@@ -299,7 +303,7 @@ test('MCP set_position updates node coordinates in DB and drag sync persists', a
   assert.equal(moved.x, 321);
   assert.equal(moved.y, 654);
   assert.equal(moved.previous.x, 50);
-  assert.equal(moved.previous.y, 150);
+  assert.equal(moved.previous.y, 40);
   assert.equal(moved.changed, true);
 
   const afterMcp = await getGraph();
@@ -475,6 +479,8 @@ test('query log apply-db normalizes referenced text weights to linear sum 1', as
       createdAt: 31,
     }
   );
+  graph.nodes.find((node: any) => node.id === 'agent-seed').prompt =
+    'notes/text-ref.md notes/text-ref2.md 参考文章标题 参考第二篇';
   await syncGraph(graph);
   nextToolDbs = [-30];
   const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
