@@ -174,15 +174,16 @@ interface TextWeightMetrics {
   withinTarget: boolean;
 }
 
-function textIncomingWeightMetrics(
+function incomingWeightMetricsForType(
   graph: FieldGraph,
-  agentId: string
+  agentId: string,
+  sourceType: 'text' | 'agent'
 ): TextWeightMetrics {
-  const textIds = new Set(
-    graph.nodes.filter((node) => node.type === 'text').map((node) => node.id)
+  const sourceIds = new Set(
+    graph.nodes.filter((node) => node.type === sourceType).map((node) => node.id)
   );
   const incoming = graph.edges.filter(
-    (edge) => edge.key[1] === agentId && textIds.has(edge.key[0])
+    (edge) => edge.key[1] === agentId && sourceIds.has(edge.key[0])
   );
   const weightSum = incoming.reduce((sum, edge) => sum + 10 ** (edge.db / 10), 0);
   return {
@@ -191,6 +192,13 @@ function textIncomingWeightMetrics(
     totalDb: weightSum > 0 ? 10 * Math.log10(weightSum) : null,
     withinTarget: Math.abs(weightSum - TEXT_WEIGHT_TARGET) <= TEXT_WEIGHT_TOLERANCE,
   };
+}
+
+function textIncomingWeightMetrics(
+  graph: FieldGraph,
+  agentId: string
+): TextWeightMetrics {
+  return incomingWeightMetricsForType(graph, agentId, 'text');
 }
 
 function appendJsonLine(logPath: string, record: unknown) {
@@ -261,8 +269,8 @@ function collectQueryLogTextFacts(
   return facts;
 }
 
-/** Find text cards referenced in a query answer (path / basename / title match). */
-function detectReferencedTextIds(log: QueryLogRecord, graph: FieldGraph): string[] {
+/** Find text/agent cards referenced in a query answer (id / path / title match). */
+function detectReferencedCardIds(log: QueryLogRecord, graph: FieldGraph): string[] {
   const answer = String(log.answer ?? '').toLowerCase();
   const compactAnswer = answer.replace(/\s+/g, '');
   const matches = (candidate: string): boolean => {
@@ -273,22 +281,34 @@ function detectReferencedTextIds(log: QueryLogRecord, graph: FieldGraph): string
   const referenced: string[] = [];
   for (const [id, fact] of collectQueryLogTextFacts(log, graph)) {
     const node = graph.nodes.find((item) => item.id === id);
-    if (!node || node.type !== 'text') continue;
-    const text = node.text ?? fact.text ?? '';
-    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const pathLine = lines.find((line) => /^notes\//i.test(line) || /\.md$/i.test(line)) ?? '';
-    const basename = pathLine.replace(/^notes\//i, '').replace(/\.md$/i, '');
-    const title = lines.filter((line) => line !== pathLine).join(' ').trim();
+    if (!node || (node.type !== 'text' && node.type !== 'agent')) continue;
     const candidates: string[] = [];
-    if (pathLine) {
-      candidates.push(pathLine);
-      // Short basenames like notes/a.md would otherwise match almost any answer.
-      if (basename.length >= 4) candidates.push(basename);
-    } else if (lines[0] && lines[0].length >= 4) {
-      candidates.push(lines[0]);
-      if (text.trim().length >= 8) candidates.push(text.trim());
+    if (node.type === 'agent') {
+      if (node.id.length >= 4) candidates.push(node.id);
+      const lines = (node.result ?? fact.text ?? '')
+        .split(/\r?\n/)
+        .map((line) => line.replace(/\*\*/g, '').replace(/^#+\s*/, '').trim())
+        .filter(Boolean);
+      const first = lines[0] ?? '';
+      const shortTitle = first.replace(/[（(].*$/, '').trim();
+      if (first.length >= 4) candidates.push(first);
+      if (shortTitle.length >= 2) candidates.push(shortTitle);
+    } else {
+      const text = node.text ?? fact.text ?? '';
+      const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const pathLine = lines.find((line) => /^notes\//i.test(line) || /\.md$/i.test(line)) ?? '';
+      const basename = pathLine.replace(/^notes\//i, '').replace(/\.md$/i, '');
+      const title = lines.filter((line) => line !== pathLine).join(' ').trim();
+      if (pathLine) {
+        candidates.push(pathLine);
+        // Short basenames like notes/a.md would otherwise match almost any answer.
+        if (basename.length >= 4) candidates.push(basename);
+      } else if (lines[0] && lines[0].length >= 4) {
+        candidates.push(lines[0]);
+        if (text.trim().length >= 8) candidates.push(text.trim());
+      }
+      if (title.length >= 4) candidates.push(title);
     }
-    if (title.length >= 4) candidates.push(title);
     if (candidates.some(matches)) referenced.push(id);
   }
   return [...new Set(referenced)];
@@ -323,6 +343,9 @@ interface ApplyDbAuditRecord {
   agentId: string;
   references: string[];
   updates: unknown[];
+  weightTarget: number;
+  weightGroups: Partial<Record<'text' | 'agent', TextWeightMetrics>>;
+  weightWithinTarget: boolean;
   textWeightTarget: number;
   textWeightSum: number;
   textTotalDb: number | null;
@@ -784,9 +807,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     }
   });
 
-  // Turn one query log into normalized reference weights: text cards referenced by
-  // the answer become the strong group, then every text -> agent edge is normalized
-  // in linear power so Σ 10^(db/10) = 1 (total 0 dB).
+  // Turn one query log into normalized reference weights: referenced text/agent
+  // cards become the strong group for their source type, then that type's incoming
+  // edges are normalized in linear power so Σ 10^(db/10) = 1 (total 0 dB).
   app.post('/api/query-logs/:id/apply-db', (req, res) => {
     try {
       const log = findQueryLog(queryLogPath, String(req.params.id));
@@ -815,77 +838,101 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       const candidateIds: string[] =
         requestedReferences !== null
           ? [...new Set<string>(requestedReferences)]
-          : detectReferencedTextIds(log, graph);
-      const references: string[] = candidateIds.filter((id) =>
-        graph.nodes.some((node) => node.id === id && node.type === 'text')
-      );
+          : detectReferencedCardIds(log, graph);
+      const references: string[] = candidateIds.filter((id) => {
+        const node = graph.nodes.find((item) => item.id === id);
+        return Boolean(node && node.id !== agent.id);
+      });
       if (!references.length) {
         res.status(400).json({
           ok: false,
-          error: 'No referenced text cards found; pass references:[textId] or use a log whose answer names a text card',
+          error:
+            'No referenced text/agent cards found; pass references:[cardId] or use a log whose answer names a card',
         });
         return;
       }
 
       const next = cloneGraph(graph);
-      const textIds = new Set(
-        next.nodes.filter((node) => node.type === 'text').map((node) => node.id)
-      );
+      const nodeById = new Map(next.nodes.map((node) => [node.id, node]));
       const refSet = new Set(references);
-      const previousBySource = new Map<string, number>();
-      for (const edge of next.edges) {
-        if (edge.key[1] === agent.id && textIds.has(edge.key[0])) {
-          previousBySource.set(edge.key[0], edge.db);
-        }
-      }
-      for (const textId of references) {
-        const exists = next.edges.some(
-          (edge) => edge.key[0] === textId && edge.key[1] === agent.id
-        );
-        if (!exists) {
-          next.edges.push({ key: [textId, agent.id], db: -200 });
-        }
-      }
-
-      const incomingTextEdges = next.edges.filter(
-        (edge) => edge.key[1] === agent.id && textIds.has(edge.key[0])
-      );
-      // Referenced cards get raw weight 1; other attached text cards keep their
-      // previous relative linear weight. Normalize all of them to sum = 1.
-      const rawEntries = incomingTextEdges.map((edge) => ({
-        edge,
-        isReference: refSet.has(edge.key[0]),
-        weight: refSet.has(edge.key[0]) ? 1 : 10 ** (edge.db / 10),
-      }));
-      const totalRaw = rawEntries.reduce((sum, entry) => sum + entry.weight, 0);
-      if (!(totalRaw > 0)) {
-        res.status(400).json({ ok: false, error: 'No positive text edge weights to normalize' });
-        return;
+      const refTypes = new Set<'text' | 'agent'>();
+      for (const ref of references) {
+        const node = nodeById.get(ref);
+        if (node) refTypes.add(node.type);
       }
 
       const updates: Array<{
         key: [string, string];
         previousDb: number | null;
         db: number;
+        sourceType: 'text' | 'agent';
         created: boolean;
         changed: boolean;
         reference: boolean;
       }> = [];
-      for (const { edge, isReference, weight } of rawEntries) {
-        const hasPrevious = previousBySource.has(edge.key[0]);
-        const previousDb = hasPrevious ? previousBySource.get(edge.key[0])! : null;
-        const db = normalizeEdgeDb(10 * Math.log10(weight / totalRaw));
-        edge.db = db;
-        updates.push({
-          key: [...edge.key] as [string, string],
-          previousDb,
-          db: db,
-          created: !hasPrevious,
-          changed: previousDb !== db,
-          reference: isReference,
-        });
+
+      for (const sourceType of refTypes) {
+        const sourceIds = new Set(
+          next.nodes.filter((node) => node.type === sourceType).map((node) => node.id)
+        );
+        const typeRefs = references.filter(
+          (id) => nodeById.get(id)?.type === sourceType
+        );
+        const previousBySource = new Map<string, number>();
+        for (const edge of next.edges) {
+          if (edge.key[1] === agent.id && sourceIds.has(edge.key[0])) {
+            previousBySource.set(edge.key[0], edge.db);
+          }
+        }
+        for (const refId of typeRefs) {
+          const exists = next.edges.some(
+            (edge) => edge.key[0] === refId && edge.key[1] === agent.id
+          );
+          if (!exists) {
+            next.edges.push({ key: [refId, agent.id], db: -200 });
+          }
+        }
+        const incomingEdges = next.edges.filter(
+          (edge) => edge.key[1] === agent.id && sourceIds.has(edge.key[0])
+        );
+        // Referenced cards get raw weight 1; other attached cards of the same
+        // source type keep their previous relative linear weight.
+        const rawEntries = incomingEdges.map((edge) => ({
+          edge,
+          isReference: refSet.has(edge.key[0]),
+          weight: refSet.has(edge.key[0]) ? 1 : 10 ** (edge.db / 10),
+        }));
+        const totalRaw = rawEntries.reduce((sum, entry) => sum + entry.weight, 0);
+        if (!(totalRaw > 0)) {
+          res.status(400).json({ ok: false, error: 'No positive edge weights to normalize' });
+          return;
+        }
+        for (const { edge, isReference, weight } of rawEntries) {
+          const hasPrevious = previousBySource.has(edge.key[0]);
+          const previousDb = hasPrevious ? previousBySource.get(edge.key[0])! : null;
+          const db = normalizeEdgeDb(10 * Math.log10(weight / totalRaw));
+          edge.db = db;
+          updates.push({
+            key: [...edge.key] as [string, string],
+            previousDb,
+            db,
+            sourceType,
+            created: !hasPrevious,
+            changed: previousDb !== db,
+            reference: isReference,
+          });
+        }
       }
-      const metrics = textIncomingWeightMetrics(next, agent.id);
+
+      const weightGroups: Partial<Record<'text' | 'agent', TextWeightMetrics>> = {};
+      for (const sourceType of refTypes) {
+        weightGroups[sourceType] = incomingWeightMetricsForType(next, agent.id, sourceType);
+      }
+      const weightWithinTarget = Object.values(weightGroups).every(
+        (metrics) => Boolean(metrics?.withinTarget)
+      );
+      const textMetrics =
+        weightGroups.text ?? incomingWeightMetricsForType(next, agent.id, 'text');
       db.writeGraph(next);
       const audit: ApplyDbAuditRecord = {
         kind: 'apply_db',
@@ -894,10 +941,13 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         agentId: agent.id,
         references,
         updates,
+        weightTarget: TEXT_WEIGHT_TARGET,
+        weightGroups,
+        weightWithinTarget,
         textWeightTarget: TEXT_WEIGHT_TARGET,
-        textWeightSum: metrics.weightSum,
-        textTotalDb: metrics.totalDb,
-        textWeightWithinTarget: metrics.withinTarget,
+        textWeightSum: textMetrics.weightSum,
+        textTotalDb: textMetrics.totalDb,
+        textWeightWithinTarget: textMetrics.withinTarget,
       };
       try {
         appendJsonLine(queryLogPath, audit);
@@ -910,10 +960,13 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         agentId: agent.id,
         references,
         updates,
+        weightTarget: TEXT_WEIGHT_TARGET,
+        weightGroups,
+        weightWithinTarget,
         textWeightTarget: TEXT_WEIGHT_TARGET,
-        textWeightSum: metrics.weightSum,
-        textTotalDb: metrics.totalDb,
-        textWeightWithinTarget: metrics.withinTarget,
+        textWeightSum: textMetrics.weightSum,
+        textTotalDb: textMetrics.totalDb,
+        textWeightWithinTarget: textMetrics.withinTarget,
         stats: graphStats(next),
       });
     } catch (error) {

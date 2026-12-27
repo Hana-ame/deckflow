@@ -596,6 +596,101 @@ test('query log apply-db normalizes referenced text weights to linear sum 1', as
   nextToolDbs = [-20];
 });
 
+test('query log apply-db recycles referenced agent cards and normalizes agent incoming edges', async () => {
+  const graph = await getGraph();
+  graph.nodes.push(
+    {
+      id: 'agent-helper',
+      type: 'agent',
+      x: 600,
+      y: 1000,
+      model: 'sensenova/sensenova-6.8-flash-lite',
+      prompt: '辅助 Agent',
+      result: '辅助域摘要：参考入口',
+      createdAt: 32,
+    },
+    {
+      id: 'agent-helper2',
+      type: 'agent',
+      x: 600,
+      y: 1200,
+      model: 'sensenova/sensenova-6.8-flash-lite',
+      prompt: '另一个辅助 Agent',
+      result: '另一辅助域摘要',
+      createdAt: 33,
+    }
+  );
+  const agentIds = new Set(['agent-helper', 'agent-helper2']);
+  graph.edges = graph.edges.filter(
+    (edge: any) => !(edge.key[1] === 'agent-seed' && agentIds.has(edge.key[0]))
+  );
+  graph.edges.push({ key: ['agent-helper2', 'agent-seed'], db: -20 });
+  await syncGraph(graph);
+
+  const logId = 'log-agent-ref-test';
+  fs.appendFileSync(
+    queryLogPath,
+    `${JSON.stringify({
+      id: logId,
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      durationMs: 1,
+      status: 'ok',
+      agentId: 'agent-seed',
+      model: 'sensenova/sensenova-6.8-flash-lite',
+      prompt: '日志回收测试',
+      answer: '结论参考 agent-helper 的辅助域摘要',
+      db: -10,
+      calls: [],
+      trajectory: [
+        {
+          at: new Date().toISOString(),
+          tool: 'recall_facts',
+          arguments: { agentId: 'agent-seed', db: -10 },
+          returned: 1,
+          factIds: ['agent-helper'],
+          facts: [{ id: 'agent-helper', type: 'agent', text: '辅助域摘要：参考入口' }],
+        },
+      ],
+      edges: [],
+      textEdgeCount: 0,
+      textWeightSum: 0,
+      textTotalDb: null,
+      textWeightWithinTarget: false,
+      error: null,
+    })}\n`
+  );
+
+  const response = await fetch(`${baseUrl}/api/query-logs/${logId}/apply-db`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  const applied = (await response.json()) as any;
+  assert.equal(response.status, 200);
+  assert.equal(applied.ok, true);
+  assert.deepEqual(applied.references, ['agent-helper']);
+  assert.equal(applied.weightWithinTarget, true);
+  assert.ok(Math.abs(applied.weightGroups.agent.weightSum - 1) <= 1e-6);
+  assert.ok(
+    applied.updates.some(
+      (update: any) =>
+        update.key[0] === 'agent-helper' &&
+        update.sourceType === 'agent' &&
+        update.reference === true
+    )
+  );
+  const after = await getGraph();
+  const incomingAgentEdges = after.edges.filter((edge: any) =>
+    edge.key[1] === 'agent-seed' && agentIds.has(edge.key[0])
+  );
+  const weightSum = incomingAgentEdges.reduce(
+    (sum: number, edge: any) => sum + 10 ** (edge.db / 10),
+    0
+  );
+  assert.ok(Math.abs(weightSum - 1) <= 1e-5);
+});
+
 test('canvas /api/sync and MCP recall share one SQLite DB', async () => {
   const graph = await getGraph();
   graph.nodes.push(
