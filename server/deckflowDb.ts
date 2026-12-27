@@ -72,7 +72,7 @@ export class DeckFlowDb {
       CREATE TABLE IF NOT EXISTS edges (
         from_node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
         to_node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-        dbm INTEGER NOT NULL,
+        dbm REAL NOT NULL,
         PRIMARY KEY (from_node, to_node)
       );
     `);

@@ -84,6 +84,14 @@ export function normalizeDbm(value: unknown): number {
   return Math.floor(clamped / 10) * 10;
 }
 
+/** Edge weights are log-space dB values: allow fractional dB and keep 6 decimals. */
+export function normalizeEdgeDb(value: unknown): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n)) return -10;
+  const clamped = Math.max(-200, Math.min(0, n));
+  return Math.round(clamped * 1e6) / 1e6;
+}
+
 export function dbmInfo(dbmInput: unknown): DbmInfo {
   const dbm = normalizeDbm(dbmInput);
   const k = Math.max(0, Math.floor(-dbm / 10));
@@ -96,7 +104,7 @@ export function cloneGraph(graph: FieldGraph): FieldGraph {
     nodes: graph.nodes.map((node) => ({ ...node })),
     edges: graph.edges.map((edge) => ({
       key: edgeKey(edge.key[0], edge.key[1]),
-      dbm: normalizeDbm(edge.dbm),
+      dbm: normalizeEdgeDb(edge.dbm),
     })),
   };
 }
@@ -335,7 +343,7 @@ export function setEdgeDbm(
   if (!edge) {
     throw new Error(`Edge not found for key: ${JSON.stringify(requestedKey)}`);
   }
-  const dbm = normalizeDbm(args.dbm);
+  const dbm = normalizeEdgeDb(args.dbm);
   const previousDbm = edge.dbm;
   edge.dbm = dbm;
   return {

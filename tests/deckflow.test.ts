@@ -40,6 +40,8 @@ test('edge key is [src, dst] and dBm is mutable via setEdgeDbm', () => {
   assert.deepEqual(second.key, key);
   assert.equal(second.previousDbm, -20);
   assert.equal(second.graph.edges[0].dbm, 0);
+  const fractional = setEdgeDbm(second.graph, { key, dbm: -4.768 });
+  assert.equal(fractional.graph.edges[0].dbm, -4.768);
   assert.throws(
     () => setEdgeDbm(second.graph, { key: ['no-such-edge', 'agent-seed'], dbm: -10 }),
     /Edge not found/

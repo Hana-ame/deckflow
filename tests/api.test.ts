@@ -6,7 +6,6 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import type { Server } from 'node:http';
 import { createDeckFlowApp } from '../server/deckflowServer.ts';
-import { rankFacts } from '../src/engine/deckflow.ts';
 
 let app: ReturnType<typeof createDeckFlowApp>;
 let server: Server;
@@ -354,6 +353,27 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(queryLog.resultFactId, data.result.resultFactId);
   assert.ok(queryLog.edges.length > 0);
   assert.ok(queryLog.edges.every((edge: any) => edge.dbm === -20));
+  const textIdsAfterRun = new Set(
+    afterRunGraph.nodes
+      .filter((node: any) => node.type === 'text')
+      .map((node: any) => node.id)
+  );
+  const incomingTextEdges = queryLog.edges.filter((edge: any) =>
+    textIdsAfterRun.has(edge.key[0])
+  );
+  const expectedWeightSum = incomingTextEdges.reduce(
+    (sum: number, edge: any) => sum + 10 ** (edge.dbm / 10),
+    0
+  );
+  assert.ok(Math.abs(queryLog.textWeightSum - expectedWeightSum) < 1e-9);
+  assert.ok(
+    Math.abs(queryLog.textTotalDb - 10 * Math.log10(expectedWeightSum)) < 1e-9
+  );
+  assert.equal(queryLog.textEdgeCount, incomingTextEdges.length);
+  assert.equal(
+    queryLog.textWeightWithinTarget,
+    Math.abs(queryLog.textWeightSum - 1) <= 1e-6
+  );
 
   const testResponse = await fetch(`${baseUrl}/fn/deckflow/agent/test`, {
     method: 'POST',
@@ -368,7 +388,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   nextToolDbms = [-20];
 });
 
-test('query log apply-dbm detects referenced text cards and sets minimal dBm', async () => {
+test('query log apply-dbm normalizes referenced text weights to linear sum 1', async () => {
   const graph = await getGraph();
   graph.nodes.push(
     {
@@ -415,28 +435,36 @@ test('query log apply-dbm detects referenced text cards and sets minimal dBm', a
   assert.equal(applyResponse.status, 200);
   assert.equal(applied.ok, true);
   assert.deepEqual(applied.references.sort(), ['text-ref', 'text-ref2']);
-  const graphBeforeApply = await getGraph();
-  const seededAgent = graphBeforeApply.nodes.find((node: any) => node.id === 'agent-seed');
-  const ordered = rankFacts(
-    graphBeforeApply,
-    'agent-seed',
-    seededAgent.prompt ?? '',
-    Math.max(1, graphBeforeApply.nodes.length - 1)
+  assert.equal(applied.textWeightTarget, 1);
+  assert.ok(Math.abs(applied.textWeightSum - 1) <= 1e-6);
+  assert.ok(Math.abs(applied.textTotalDb) <= 1e-6);
+  assert.equal(applied.textWeightWithinTarget, true);
+  assert.ok(
+    applied.updates.some(
+      (update: any) => update.key[0] === 'text-ref' && update.reference === true
+    )
   );
-  const farthestRank = Math.max(
-    ...applied.references.map((id: string) => ordered.findIndex((fact) => fact.id === id) + 1)
-  );
-  const expectedDbm = -10 * Math.ceil((farthestRank - 1) / 2);
-  assert.equal(applied.dbm, expectedDbm);
-  assert.equal(applied.updates.length, 2);
-  assert.ok(applied.updates.every((update: any) => update.dbm === expectedDbm));
+  assert.ok(applied.updates.every((update: any) => typeof update.dbm === 'number'));
   const after = await getGraph();
-  for (const id of ['text-ref', 'text-ref2']) {
-    const edge = after.edges.find(
-      (item: any) => item.key[0] === id && item.key[1] === 'agent-seed'
-    );
-    assert.equal(edge?.dbm, expectedDbm);
-  }
+  const textIds = new Set(
+    after.nodes.filter((node: any) => node.type === 'text').map((node: any) => node.id)
+  );
+  const incomingTextEdges = after.edges.filter(
+    (edge: any) => edge.key[1] === 'agent-seed' && textIds.has(edge.key[0])
+  );
+  const weightSum = incomingTextEdges.reduce(
+    (sum: number, edge: any) => sum + 10 ** (edge.dbm / 10),
+    0
+  );
+  assert.ok(Math.abs(weightSum - 1) <= 1e-5);
+  const refDb = incomingTextEdges
+    .filter((edge: any) => ['text-ref', 'text-ref2'].includes(edge.key[0]))
+    .map((edge: any) => edge.dbm);
+  const otherDb = incomingTextEdges
+    .filter((edge: any) => !['text-ref', 'text-ref2'].includes(edge.key[0]))
+    .map((edge: any) => edge.dbm);
+  assert.equal(refDb.length, 2);
+  assert.ok(refDb.every((db: number) => otherDb.every((other: number) => db > other)));
   nextToolDbms = [-20];
 });
 

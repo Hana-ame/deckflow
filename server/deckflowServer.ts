@@ -9,11 +9,11 @@ import {
   graphStats,
   isFieldGraph,
   normalizeDbm,
-  rankFacts,
+  normalizeEdgeDb,
   recallFacts,
   setEdgeDbm,
 } from '../src/engine/deckflow.ts';
-import type { FieldEdge, FieldGraph } from '../src/engine/deckflow.ts';
+import type { FieldGraph } from '../src/engine/deckflow.ts';
 import { DeckFlowDb } from './deckflowDb.ts';
 
 const requireFromHere = createRequire(import.meta.url);
@@ -121,7 +121,42 @@ interface QueryLogRecord {
   trajectory: AgentRunEvent[];
   resultFactId: string | null;
   edges: Array<{ key: [string, string]; dbm: number }>;
+  textEdgeCount: number;
+  /** Linear weight sum of all text -> agent edges: Σ 10^(db/10). Target = 1. */
+  textWeightSum: number;
+  /** Total of the same weights in dB: 10*log10(textWeightSum). Target = 0 dB. */
+  textTotalDb: number | null;
+  textWeightWithinTarget: boolean;
   error: string | null;
+}
+
+const TEXT_WEIGHT_TARGET = 1;
+const TEXT_WEIGHT_TOLERANCE = 1e-6;
+
+interface TextWeightMetrics {
+  textEdgeCount: number;
+  weightSum: number;
+  totalDb: number | null;
+  withinTarget: boolean;
+}
+
+function textIncomingWeightMetrics(
+  graph: FieldGraph,
+  agentId: string
+): TextWeightMetrics {
+  const textIds = new Set(
+    graph.nodes.filter((node) => node.type === 'text').map((node) => node.id)
+  );
+  const incoming = graph.edges.filter(
+    (edge) => edge.key[1] === agentId && textIds.has(edge.key[0])
+  );
+  const weightSum = incoming.reduce((sum, edge) => sum + 10 ** (edge.dbm / 10), 0);
+  return {
+    textEdgeCount: incoming.length,
+    weightSum,
+    totalDb: weightSum > 0 ? 10 * Math.log10(weightSum) : null,
+    withinTarget: Math.abs(weightSum - TEXT_WEIGHT_TARGET) <= TEXT_WEIGHT_TOLERANCE,
+  };
 }
 
 function appendQueryLog(logPath: string, record: QueryLogRecord) {
@@ -211,35 +246,6 @@ function detectReferencedTextIds(log: QueryLogRecord, graph: FieldGraph): string
     if (candidates.some(matches)) referenced.push(id);
   }
   return [...new Set(referenced)];
-}
-
-/** Highest dBm whose recall limit can cover `count` required text cards. */
-function minimalDbmForFactCount(count: number): number {
-  const required = Math.max(1, count);
-  return normalizeDbm(-10 * Math.ceil((required - 1) / 2));
-}
-
-/** Highest dBm whose recall prefix covers the farthest-ranked required card. */
-function minimalDbmForReferencedIds(
-  graph: FieldGraph,
-  agentId: string,
-  references: string[]
-): number {
-  const agent = graph.nodes.find((node) => node.id === agentId);
-  if (!agent) return minimalDbmForFactCount(references.length);
-  const ordered = rankFacts(
-    graph,
-    agentId,
-    agent.prompt ?? '',
-    Math.max(1, graph.nodes.length - 1)
-  );
-  let maxPosition = 0;
-  for (const id of references) {
-    const position = ordered.findIndex((fact) => fact.id === id) + 1;
-    if (position > maxPosition) maxPosition = position;
-  }
-  if (maxPosition <= 0) return minimalDbmForFactCount(references.length);
-  return normalizeDbm(-10 * Math.ceil((maxPosition - 1) / 2));
 }
 
 export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
@@ -420,8 +426,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     }
   });
 
-  // Turn one query log into dBm relations: text cards referenced by the answer
-  // become explicit [textId, agentId] edges with the smallest dBm that covers them.
+  // Turn one query log into normalized reference weights: text cards referenced by
+  // the answer become the strong group, then every text -> agent edge is normalized
+  // in linear power so Σ 10^(db/10) = 1 (total 0 dB).
   app.post('/api/query-logs/:id/apply-dbm', (req, res) => {
     try {
       const log = findQueryLog(queryLogPath, String(req.params.id));
@@ -462,45 +469,76 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         return;
       }
 
-      const dbm =
-        req.body?.dbm !== undefined && req.body?.dbm !== null && req.body?.dbm !== ''
-          ? normalizeDbm(req.body.dbm)
-          : minimalDbmForReferencedIds(graph, agent.id, references);
       const next = cloneGraph(graph);
+      const textIds = new Set(
+        next.nodes.filter((node) => node.type === 'text').map((node) => node.id)
+      );
+      const refSet = new Set(references);
+      const previousBySource = new Map<string, number>();
+      for (const edge of next.edges) {
+        if (edge.key[1] === agent.id && textIds.has(edge.key[0])) {
+          previousBySource.set(edge.key[0], edge.dbm);
+        }
+      }
+      for (const textId of references) {
+        const exists = next.edges.some(
+          (edge) => edge.key[0] === textId && edge.key[1] === agent.id
+        );
+        if (!exists) {
+          next.edges.push({ key: [textId, agent.id], dbm: -200 });
+        }
+      }
+
+      const incomingTextEdges = next.edges.filter(
+        (edge) => edge.key[1] === agent.id && textIds.has(edge.key[0])
+      );
+      // Referenced cards get raw weight 1; other attached text cards keep their
+      // previous relative linear weight. Normalize all of them to sum = 1.
+      const rawEntries = incomingTextEdges.map((edge) => ({
+        edge,
+        isReference: refSet.has(edge.key[0]),
+        weight: refSet.has(edge.key[0]) ? 1 : 10 ** (edge.dbm / 10),
+      }));
+      const totalRaw = rawEntries.reduce((sum, entry) => sum + entry.weight, 0);
+      if (!(totalRaw > 0)) {
+        res.status(400).json({ ok: false, error: 'No positive text edge weights to normalize' });
+        return;
+      }
+
       const updates: Array<{
         key: [string, string];
         previousDbm: number | null;
         dbm: number;
         created: boolean;
         changed: boolean;
+        reference: boolean;
       }> = [];
-      for (const textId of references) {
-        let edge: FieldEdge | undefined = next.edges.find(
-          (item) => item.key[0] === textId && item.key[1] === agent.id
-        );
-        const previousDbm = edge ? edge.dbm : null;
-        if (edge) {
-          edge.dbm = dbm;
-        } else {
-          edge = { key: [textId, agent.id], dbm };
-          next.edges.push(edge);
-        }
+      for (const { edge, isReference, weight } of rawEntries) {
+        const hasPrevious = previousBySource.has(edge.key[0]);
+        const previousDbm = hasPrevious ? previousBySource.get(edge.key[0])! : null;
+        const db = normalizeEdgeDb(10 * Math.log10(weight / totalRaw));
+        edge.dbm = db;
         updates.push({
           key: [...edge.key] as [string, string],
           previousDbm,
-          dbm,
-          created: previousDbm === null,
-          changed: previousDbm !== dbm,
+          dbm: db,
+          created: !hasPrevious,
+          changed: previousDbm !== db,
+          reference: isReference,
         });
       }
+      const metrics = textIncomingWeightMetrics(next, agent.id);
       db.writeGraph(next);
       res.json({
         ok: true,
         queryId: log.id,
         agentId: agent.id,
-        dbm,
         references,
         updates,
+        textWeightTarget: TEXT_WEIGHT_TARGET,
+        textWeightSum: metrics.weightSum,
+        textTotalDb: metrics.totalDb,
+        textWeightWithinTarget: metrics.withinTarget,
         stats: graphStats(next),
       });
     } catch (error) {
@@ -698,6 +736,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         typeof resultRecord.agentId === 'string' && resultRecord.agentId
           ? resultRecord.agentId
           : inputAgentId || null;
+      const weightMetrics = loggedAgentId
+        ? textIncomingWeightMetrics(graph, loggedAgentId)
+        : { textEdgeCount: 0, weightSum: 0, totalDb: null, withinTarget: false };
       const logRecord: QueryLogRecord = {
         id: queryId,
         startedAt: startedAt.toISOString(),
@@ -721,6 +762,10 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
               .filter((edge) => edge.key[1] === loggedAgentId)
               .map((edge) => ({ key: edge.key, dbm: edge.dbm }))
           : [],
+        textEdgeCount: weightMetrics.textEdgeCount,
+        textWeightSum: weightMetrics.weightSum,
+        textTotalDb: weightMetrics.totalDb,
+        textWeightWithinTarget: weightMetrics.withinTarget,
         error: queryError,
       };
       try {

@@ -32,14 +32,14 @@ curl -s http://127.0.0.1:3000/mcp \
 
 pi-runner 对接：`POST /fn/deckflow/agent`，函数模块 `functions/deckflow/agent.cjs` 导出 `{ main, testCases }`；`POST /fn/deckflow/agent/test` 在独立内存 DB 上跑 `testCases`。执行时每次创建临时 workspace（默认 `data/agent-workspaces/<runId>`，可用 `DECKFLOW_AGENT_WORKSPACE_ROOT` 覆盖），写入 `.pi/mcp.json`（DeckFlow `/mcp`，`exposure: direct`）与 `.pi/settings.json`（`defaultTools` 只留两个 DeckFlow MCP 工具），再调用 pi-runner 的 `POST /pi/admin/sessions/deckflow/<runId>/prompt`（`backend=pi`、`toolProfile=full` 让 MCP 工具可用、`workdir` 指向该临时目录、`provider`/`model` 来自卡片），轮询 `/state` 取 `outputText`，最后 `/reset` 清场并删除临时目录。默认 pi-runner 地址 `http://127.0.0.1:4000`，可用 `DECKFLOW_PI_RUNNER_URL` / `DECKFLOW_PI_RUNNER_ADMIN_KEY` / `DECKFLOW_PI_TIMEOUT_MS` 覆盖；测试与 CI 使用 `tests/fixtures/fake-pi-runner.cjs` 桩。
 
-查询轨迹日志：每次 `POST /fn/deckflow/agent` 查询都会向 `DECKFLOW_QUERY_LOG_PATH`（默认 `data/query-log.jsonl`）追加一条 JSONL 记录，含 `id`、`status`、`agentId`、`model`、`prompt`、`answer`、`dbm`、`calls[{dbm, factIds}]`、`trajectory`（按时间记录 `recall_facts` / `set_dbm` 调用及返回，含返回卡片快照）、`resultFactId` 与 `edges`（该 agent 查询结束时的入边 `[key, dbm]`）。`GET /api/query-logs?limit=50&agentId=<id>` 可读取；`POST /api/query-logs/:id/apply-dbm` 会从 `answer` 自动识别被引用的 text 卡（也支持显式 `references:[textId]`），按该 agent 当前 `rankFacts` 排序中这些卡片的最远名次算出能覆盖它们的最小 dBm（`1+2k ≥ maxRank`，可传 `dbm` 覆盖）并更新/创建这些 `text -> agent` 边，用于把“任务真正需要的参考资料”沉淀成 dBm 关系。
+查询轨迹日志：每次 `POST /fn/deckflow/agent` 查询都会向 `DECKFLOW_QUERY_LOG_PATH`（默认 `data/query-log.jsonl`）追加一条 JSONL 记录，含 `id`、`status`、`agentId`、`model`、`prompt`、`answer`、`dbm`、`calls[{dbm, factIds}]`、`trajectory`（按时间记录 `recall_facts` / `set_dbm` 调用及返回，含返回卡片快照）、`resultFactId`、`edges`（该 agent 查询结束时的入边 `[key, dbm]`），以及该 agent 所有 `text -> agent` 入边的权重审计字段：`textEdgeCount`、`textWeightSum`（`Σ 10^(db/10)`，目标 1）、`textTotalDb`（`10*log10(textWeightSum)`，目标 0 dB）、`textWeightWithinTarget`。`GET /api/query-logs?limit=50&agentId=<id>` 可读取；`POST /api/query-logs/:id/apply-dbm` 会从 `answer` 自动识别被引用的 text 卡（也支持显式 `references:[textId]`），把被引用卡设为强参考组、其余已挂 text 卡保持原相对权重，再把该 agent 的所有 `text -> agent` 边按线性功率归一化到 `Σ 10^(db/10) = 1`（总 0 dB；边值允许小数 dB），并创建缺失的被引用边。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/health` | 存活与图统计 |
 | `GET` | `/api/state` | 读取当前图 |
 | `GET` | `/api/query-logs` | 查询轨迹日志（`?limit=50&agentId=`） |
-| `POST` | `/api/query-logs/:id/apply-dbm` | 把日志中答案引用的 text 卡沉淀为 dBm 关系（可选 `references`、`dbm`） |
+| `POST` | `/api/query-logs/:id/apply-dbm` | 把日志中答案引用的 text 卡归一化为权重组（`Σ 10^(db/10)=1`，可选 `references`） |
 | `POST` | `/api/sync` | 画布写入统一 DB |
 | `POST` | `/mcp` | MCP JSON-RPC 2.0（`recall_facts`、`set_dbm`） |
 | `POST` | `/fn/:folder/:name` | pi-runner 函数入口（同时写查询轨迹日志） |
