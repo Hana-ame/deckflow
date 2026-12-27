@@ -620,9 +620,11 @@ test('query log apply-db recycles referenced agent cards and normalizes agent in
       createdAt: 33,
     }
   );
+  const nodeTypeById = new Map(graph.nodes.map((node: any) => [node.id, node.type]));
   const agentIds = new Set(['agent-helper', 'agent-helper2']);
   graph.edges = graph.edges.filter(
-    (edge: any) => !(edge.key[1] === 'agent-seed' && agentIds.has(edge.key[0]))
+    (edge: any) =>
+      !(edge.key[1] === 'agent-seed' && nodeTypeById.get(edge.key[0]) === 'agent')
   );
   graph.edges.push({ key: ['agent-helper2', 'agent-seed'], db: -20 });
   await syncGraph(graph);
