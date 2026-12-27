@@ -283,6 +283,11 @@ function cardText(node: FieldNode): string {
 }
 
 /** Rank every other text/agent card for the target agent. */
+// A normalized incoming edge weight of 1 spread across the 9-edge cap gives
+// each existing neighbor ~2.2 baseline points (~= one 2-char token match), so
+// weak incidental lexical hits do not crowd out established neighbors.
+const PRIOR_BASE_SCORE = 20;
+
 export function rankFacts(
   graph: FieldGraph,
   agentId: string,
@@ -311,7 +316,7 @@ export function rankFacts(
       lexicalScore += 8;
     }
     const weight = priorWeights.get(node.id) ?? 0;
-    const score = lexicalScore * (1 + weight);
+    const score = lexicalScore * (1 + weight) + weight * PRIOR_BASE_SCORE;
     return {
       id: node.id,
       type: node.type,

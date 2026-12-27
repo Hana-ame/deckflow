@@ -277,6 +277,66 @@ test('MCP recall_facts uses agent + dB to recall other text/agent cards', async 
   assert.equal(recalledAgentEdge.db, atZero.db);
 });
 
+test('MCP recall_facts prior weight contributes baseline so established neighbors beat a weak text hit', async () => {
+  const original = await getGraph();
+  const nodes: any[] = [
+    {
+      id: 'agent-prior-root',
+      type: 'agent',
+      x: 0,
+      y: 0,
+      model: 'sensenova/sensenova-6.8-flash-lite',
+      prompt: '规则',
+      result: '根结果',
+      createdAt: 1,
+    },
+  ];
+  const edges: any[] = [];
+  for (let index = 0; index < 9; index += 1) {
+    const id = `agent-prior-child-${index}`;
+    nodes.push({
+      id,
+      type: 'agent',
+      x: 0,
+      y: 120 + index * 40,
+      model: 'sensenova/sensenova-6.8-flash-lite',
+      prompt: '无关配置',
+      result: `无关内容 ${index}`,
+      createdAt: 2 + index,
+    });
+    edges.push({ key: [id, 'agent-prior-root'], db: -9.542425 });
+  }
+  nodes.push({
+    id: 'text-weak-hit',
+    type: 'text',
+    x: 300,
+    y: 0,
+    text: '规则',
+    createdAt: 99,
+  });
+  try {
+    await syncGraph({ version: 1, nodes, edges });
+    const recalled = await callTool(
+      'recall_facts',
+      { agentId: 'agent-prior-root', db: -40, query: '画布规则 维护 召回 日志' },
+      22
+    );
+    assert.equal(recalled.limit, 9);
+    assert.equal(recalled.facts.length, 9);
+    assert.ok(recalled.facts.every((fact: any) => fact.type === 'agent'));
+    assert.equal(recalled.facts.some((fact: any) => fact.id === 'text-weak-hit'), false);
+    assert.ok(
+      recalled.facts.every((fact: any) => String(fact.id).startsWith('agent-prior-child-'))
+    );
+    const state = await getGraph();
+    const rootEdges = state.edges.filter((edge: any) => edge.key[1] === 'agent-prior-root');
+    assert.equal(rootEdges.length, 9);
+    assert.ok(rootEdges.every((edge: any) => edge.db === -40));
+  } finally {
+    await syncGraph(original);
+  }
+});
+
 test('MCP set_db modifies an existing [src, dst] edge and persists it', async () => {
   const graph = await getGraph();
   const target = graph.edges[0];

@@ -127,6 +127,45 @@ test('recall_facts picks other text/agent cards and writes their edge dB', () =>
   assert.equal(atZero.graph.edges.length, 1);
 });
 
+test('recall_facts prior weight contributes baseline score and keeps normalized neighbors over a weak text hit', () => {
+  const graph = createInitialGraph();
+  const target = graph.nodes.find((node) => node.id === 'agent-seed')!;
+  graph.nodes = [target];
+  graph.edges = [];
+  for (let index = 0; index < 9; index += 1) {
+    const id = `agent-prior-${index}`;
+    graph.nodes.push({
+      id,
+      type: 'agent',
+      x: index * 40,
+      y: 520,
+      model: 'pi-runner/local',
+      prompt: '无关配置',
+      result: `无关内容 ${index}`,
+      createdAt: 100 + index,
+    });
+    graph.edges.push({ key: edgeKey(id, 'agent-seed'), db: -9.542425 });
+  }
+  graph.nodes.push({
+    id: 'text-weak-hit',
+    type: 'text',
+    x: 50,
+    y: 700,
+    text: '规则',
+    createdAt: 999,
+  });
+
+  const recalled = recallFacts(graph, {
+    agentId: 'agent-seed',
+    db: -40,
+    query: '画布规则 维护 召回 日志',
+  });
+  assert.equal(recalled.facts.length, 9);
+  assert.ok(recalled.facts.every((fact) => fact.type === 'agent'));
+  assert.equal(recalled.facts.some((fact) => fact.id === 'text-weak-hit'), false);
+  assert.ok(recalled.facts.every((fact) => fact.id.startsWith('agent-prior-')));
+});
+
 test('recall caps incoming edges at 9 and replaces stale incoming edges', () => {
   const graph = createInitialGraph();
   for (let index = 0; index < 14; index += 1) {
