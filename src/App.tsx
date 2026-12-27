@@ -421,10 +421,6 @@ export default function App() {
                 placeholder="路径 + 标题…"
                 className="block w-full resize-none bg-transparent px-3 py-2.5 text-[13px] leading-5 text-white/85 outline-none placeholder:text-white/25"
               />
-              <span
-                className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-sky-300 bg-[#0b0d12]"
-                style={{ right: -5, top: TEXT_PORT_Y - 5 }}
-              />
             </div>
           );
         }
@@ -493,14 +489,6 @@ export default function App() {
                 </button>
               </div>
             </div>
-            <span
-              className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-violet-300 bg-[#0b0d12]"
-              style={{ left: -5, top: AGENT_PORT_Y - 5 }}
-            />
-            <span
-              className="pointer-events-none absolute h-2.5 w-2.5 rounded-full border border-violet-300 bg-[#0b0d12]"
-              style={{ right: -5, top: AGENT_PORT_Y - 5 }}
-            />
           </div>
         );
       })}
