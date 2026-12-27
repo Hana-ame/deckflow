@@ -10,7 +10,7 @@ The DeckFlow MCP server is mounted with `exposure: deferred`, so its tools are n
 1. Call `tool_search` with a query such as `DeckFlow recall_facts set_db set_position` to load the DeckFlow MCP tools for the next turn.
 2. Call the loaded `mcp__deckflow__*` tools directly:
    - `mcp__deckflow__recall_facts` — `{ agentId, db }`. Use the `agentId` given in the session message. `db` is the recall threshold in dB (0 to -200, multiples of 10); choose it yourself and call again with a different `db` if needed. The dB of the final recall call that produced the conclusion is authoritative.
-   - `mcp__deckflow__set_db` — `{ key: [src, dst], db }`. Set one edge's weight in dB. For every agent, its incoming `text -> agent` edges are normalized so the linear weights sum to 1 (`Σ 10^(db/10) = 1`, equivalently total 0 dB). Only write dB when the task asks to modify the canvas.
+   - `mcp__deckflow__set_db` — `{ key: [src, dst], db }`. Set one edge's weight in dB (0 to -200, fractional dB allowed). For each agent, the normalized target for its incoming `text -> agent` edges is a linear sum of 1 (`Σ 10^(db/10) = 1`, equivalently total 0 dB). Only write dB when the task asks to modify the canvas.
    - `mcp__deckflow__set_position` — `{ nodeId, x, y }`. Move a canvas node to canvas coordinates `x`, `y`.
 
 Use only the tools needed for the task; leave the canvas unchanged when the task only asks a question.
