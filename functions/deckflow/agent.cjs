@@ -1,8 +1,8 @@
 /**
  * pi-runner function contract: module.exports = { main, testCases }.
  * `main` runs exactly one round through the local pi-runner. The pi agent gets
- * DeckFlow MCP tools from the shared DB and decides its own recall_facts dBm.
- * The dBm of the final recall call that produced the conclusion is authoritative.
+ * DeckFlow MCP tools from the shared DB and decides its own recall_facts dB.
+ * The dB of the final recall call that produced the conclusion is authoritative.
  */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -100,7 +100,7 @@ function prepareWorkspace({ nodeId, baseUrl, isolated }) {
             url: mcpUrl,
             exposure: 'direct',
             description:
-              'DeckFlow shared canvas MCP tools: recall_facts(agentId, dbm) and set_dbm(key, dbm).',
+              'DeckFlow shared canvas MCP tools: recall_facts(agentId, db) and set_db(key, db).',
           },
         },
       },
@@ -113,7 +113,7 @@ function prepareWorkspace({ nodeId, baseUrl, isolated }) {
     path.join(piDir, 'settings.json'),
     `${JSON.stringify(
       {
-        defaultTools: ['mcp__deckflow__recall_facts', 'mcp__deckflow__set_dbm'],
+        defaultTools: ['mcp__deckflow__recall_facts', 'mcp__deckflow__set_db'],
       },
       null,
       2
@@ -190,8 +190,8 @@ async function main(input, ctx) {
 
   const message = [
     `你是 DeckFlow 画布上的单轮 Agent（agentId=${agentId}）。`,
-    '需要事实时调用 mcp__deckflow__recall_facts 工具，参数为 { agentId, dbm }（dbm 取 0 ~ -200 的 10 的倍数）。',
-    'dBm 由你自己决定，可以多次调整后再次召回；以最终得出结论所用的 dBm 为准。',
+    '需要事实时调用 mcp__deckflow__recall_facts 工具，参数为 { agentId, db }（db 取 0 ~ -200 的 10 的倍数）。',
+    'dB 由你自己决定，可以多次调整后再次召回；以最终得出结论所用的 dB 为准。',
     '不要调用其他工具。只输出最终答案。',
     '',
     '用户 Prompt：',
@@ -208,15 +208,15 @@ async function main(input, ctx) {
   const runState =
     ctx && typeof ctx.getAgentRunState === 'function'
       ? ctx.getAgentRunState(agentId)
-      : { dbm: null, calls: [] };
-  const dbm = runState.dbm === null || runState.dbm === undefined ? null : Number(runState.dbm);
+      : { db: null, calls: [] };
+  const db = runState.db === null || runState.db === undefined ? null : Number(runState.db);
   const calls = Array.isArray(runState.calls) ? runState.calls : [];
 
   return {
     agentId,
     model: modelSpec.spec,
     prompt,
-    dbm,
+    db,
     singleRound: true,
     runner: 'pi-runner',
     piRunner: {
@@ -230,10 +230,10 @@ async function main(input, ctx) {
     },
     answer: run.answer,
     facts: calls.length ? calls[calls.length - 1].factIds : [],
-    recallLimit: dbm === null ? null : 1 + 2 * Math.floor(-dbm / 10),
+    recallLimit: db === null ? null : 1 + 2 * Math.floor(-db / 10),
     toolCalls: calls.map((call) => ({
       tool: 'recall_facts',
-      arguments: { agentId, dbm: call.dbm },
+      arguments: { agentId, db: call.db },
       returned: call.factIds.length,
     })),
   };
@@ -257,11 +257,11 @@ const testCases = [
     },
   },
   {
-    name: 'agent changes tool dBm to -20 dBm',
+    name: 'agent changes tool dB to -20 dB',
     input: {
       agentId: 'agent-seed',
       model: DEFAULT_MODEL,
-      prompt: '请用 -20 dBm 召回 DeckFlow 的强度规则。',
+      prompt: '请用 -20 dB 召回 DeckFlow 的强度规则。',
     },
   },
 ];

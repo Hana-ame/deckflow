@@ -15,7 +15,7 @@ const TEXT_PORT_Y = 84;
 const AGENT_PORT_Y = 108;
 
 interface AgentRunResult {
-  dbm: number;
+  db: number;
   answer?: string;
   resultFactId?: string;
 }
@@ -328,7 +328,7 @@ export default function App() {
                 strokeWidth="4"
                 paintOrder="stroke"
               >
-                {edge.dbm} dBm
+                {edge.db} dB
               </text>
             </g>
           );

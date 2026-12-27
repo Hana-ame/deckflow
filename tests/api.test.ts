@@ -15,7 +15,7 @@ let previousPiRunnerUrl: string | undefined;
 let testLogDir = '';
 let queryLogPath = '';
 let lastPromptBody: Record<string, any> = {};
-let nextToolDbms = [-20];
+let nextToolDbs = [-20];
 const pollCounts = new Map<string, number>();
 const resetSessions: string[] = [];
 
@@ -50,7 +50,7 @@ before(async () => {
           agentMatch &&
           !String(lastPromptBody.workdir || '').includes('deckflow-agent-test')
         ) {
-          for (const dbm of nextToolDbms) {
+          for (const db of nextToolDbs) {
             await fetch(`${baseUrl}/mcp`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -60,7 +60,7 @@ before(async () => {
                 method: 'tools/call',
                 params: {
                   name: 'recall_facts',
-                  arguments: { agentId: agentMatch[1], dbm },
+                  arguments: { agentId: agentMatch[1], db },
                 },
               }),
             });
@@ -184,7 +184,7 @@ test('health and initial state expose one text + one agent + one latent edge', a
   assert.equal(state.graph.edges.length, 1);
 });
 
-test('MCP exposes exactly recall_facts and set_dbm', async () => {
+test('MCP exposes exactly recall_facts and set_db', async () => {
   const init = await rpc(
     'initialize',
     { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test' } },
@@ -195,11 +195,11 @@ test('MCP exposes exactly recall_facts and set_dbm', async () => {
   const tools = await rpc('tools/list', {}, 2);
   assert.deepEqual(
     tools.result?.tools?.map((tool) => tool.name),
-    ['recall_facts', 'set_dbm']
+    ['recall_facts', 'set_db']
   );
 });
 
-test('MCP recall_facts uses agent + dBm to recall other text/agent cards', async () => {
+test('MCP recall_facts uses agent + dB to recall other text/agent cards', async () => {
   const graph = await getGraph();
   graph.nodes.push(
     {
@@ -232,7 +232,7 @@ test('MCP recall_facts uses agent + dBm to recall other text/agent cards', async
 
   const atMinus10 = await callTool(
     'recall_facts',
-    { agentId: 'agent-seed', dbm: -10 },
+    { agentId: 'agent-seed', db: -10 },
     20
   );
   assert.equal(atMinus10.limit, 3);
@@ -241,7 +241,7 @@ test('MCP recall_facts uses agent + dBm to recall other text/agent cards', async
   assert.ok(atMinus10.facts.some((fact: any) => fact.type === 'text'));
   assert.equal('degreeLimit' in atMinus10, false);
 
-  const atZero = await callTool('recall_facts', { agentId: 'agent-seed', dbm: 0 }, 21);
+  const atZero = await callTool('recall_facts', { agentId: 'agent-seed', db: 0 }, 21);
   assert.equal(atZero.limit, 1);
   assert.equal(atZero.facts.length, 1);
 
@@ -250,32 +250,32 @@ test('MCP recall_facts uses agent + dBm to recall other text/agent cards', async
     (edge: any) => edge.key[0] === 'agent-other' && edge.key[1] === 'agent-seed'
   );
   assert.ok(recalledAgentEdge);
-  assert.equal(recalledAgentEdge.dbm, -10);
+  assert.equal(recalledAgentEdge.db, -10);
 });
 
-test('MCP set_dbm modifies an existing [src, dst] edge and persists it', async () => {
+test('MCP set_db modifies an existing [src, dst] edge and persists it', async () => {
   const graph = await getGraph();
   const target = graph.edges.find((edge: any) => edge.key[0] === 'text-seed');
   assert.ok(target);
   const key = [...target.key];
 
-  const changed = await callTool('set_dbm', { key, dbm: -20 }, 30);
+  const changed = await callTool('set_db', { key, db: -20 }, 30);
   assert.deepEqual(changed.key, key);
-  assert.equal(changed.dbm, -20);
+  assert.equal(changed.db, -20);
   assert.equal(changed.changed, true);
 
   const state = await getGraph();
   const edge = state.edges.find(
     (item: any) => item.key[0] === key[0] && item.key[1] === key[1]
   );
-  assert.equal(edge?.dbm, -20);
+  assert.equal(edge?.db, -20);
 
-  const bad = await rpc('tools/call', { name: 'set_dbm', arguments: { key: 'bad', dbm: 0 } }, 31);
+  const bad = await rpc('tools/call', { name: 'set_db', arguments: { key: 'bad', db: 0 } }, 31);
   assert.equal(bad.result?.isError, true);
 });
 
 test('pi-runner compatible /fn endpoint runs one round and exposes testCases', async () => {
-  nextToolDbms = [-10, -20];
+  nextToolDbs = [-10, -20];
   const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -306,16 +306,16 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.match(lastPromptBody.message, /mcp__deckflow__recall_facts/);
   assert.match(lastPromptBody.message, /DeckFlow 的强度规则是什么？/);
   assert.ok(resetSessions.length >= 1);
-  assert.equal(data.result.dbm, -20);
+  assert.equal(data.result.db, -20);
   assert.equal(data.result.toolCalls.length, 2);
   assert.equal(data.result.toolCalls[0].tool, 'recall_facts');
   assert.deepEqual(data.result.toolCalls[0].arguments, {
     agentId: 'agent-seed',
-    dbm: -10,
+    db: -10,
   });
   assert.deepEqual(data.result.toolCalls[1].arguments, {
     agentId: 'agent-seed',
-    dbm: -20,
+    db: -20,
   });
   assert.ok(data.result.facts.length <= data.result.recallLimit);
   const afterRunGraph = await getGraph();
@@ -323,7 +323,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
     (edge: any) => edge.key[1] === 'agent-seed' && data.result.facts.includes(edge.key[0])
   );
   assert.ok(recalledEdges.length > 0);
-  assert.ok(recalledEdges.every((edge: any) => edge.dbm === -20));
+  assert.ok(recalledEdges.every((edge: any) => edge.db === -20));
 
   const logsResponse = await fetch(
     `${baseUrl}/api/query-logs?agentId=agent-seed&limit=10`
@@ -340,8 +340,8 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(queryLog.model, 'sensenova/sensenova-6.8-flash-lite');
   assert.equal(queryLog.prompt, 'DeckFlow 的强度规则是什么？');
   assert.equal(queryLog.answer, data.result.answer);
-  assert.equal(queryLog.dbm, -20);
-  assert.deepEqual(queryLog.calls.map((call: any) => call.dbm), [-10, -20]);
+  assert.equal(queryLog.db, -20);
+  assert.deepEqual(queryLog.calls.map((call: any) => call.db), [-10, -20]);
   assert.ok(queryLog.calls[1].factIds.length > 0);
   assert.equal(queryLog.trajectory.length, 2);
   assert.ok(
@@ -352,7 +352,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   );
   assert.equal(queryLog.resultFactId, data.result.resultFactId);
   assert.ok(queryLog.edges.length > 0);
-  assert.ok(queryLog.edges.every((edge: any) => edge.dbm === -20));
+  assert.ok(queryLog.edges.every((edge: any) => edge.db === -20));
   const textIdsAfterRun = new Set(
     afterRunGraph.nodes
       .filter((node: any) => node.type === 'text')
@@ -362,7 +362,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
     textIdsAfterRun.has(edge.key[0])
   );
   const expectedWeightSum = incomingTextEdges.reduce(
-    (sum: number, edge: any) => sum + 10 ** (edge.dbm / 10),
+    (sum: number, edge: any) => sum + 10 ** (edge.db / 10),
     0
   );
   assert.ok(Math.abs(queryLog.textWeightSum - expectedWeightSum) < 1e-9);
@@ -384,11 +384,11 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(testData.ok, true);
   assert.equal(testData.results.length, 3);
   assert.ok(testData.results.every((item: any) => item.ok));
-  assert.equal(testData.results[2].result.dbm, null);
-  nextToolDbms = [-20];
+  assert.equal(testData.results[2].result.db, null);
+  nextToolDbs = [-20];
 });
 
-test('query log apply-dbm normalizes referenced text weights to linear sum 1', async () => {
+test('query log apply-db normalizes referenced text weights to linear sum 1', async () => {
   const graph = await getGraph();
   graph.nodes.push(
     {
@@ -409,7 +409,7 @@ test('query log apply-dbm normalizes referenced text weights to linear sum 1', a
     }
   );
   await syncGraph(graph);
-  nextToolDbms = [-30];
+  nextToolDbs = [-30];
   const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -424,7 +424,7 @@ test('query log apply-dbm normalizes referenced text weights to linear sum 1', a
   const data = (await response.json()) as any;
   assert.equal(data.ok, true);
   const applyResponse = await fetch(
-    `${baseUrl}/api/query-logs/${data.result.queryId}/apply-dbm`,
+    `${baseUrl}/api/query-logs/${data.result.queryId}/apply-db`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -444,7 +444,7 @@ test('query log apply-dbm normalizes referenced text weights to linear sum 1', a
       (update: any) => update.key[0] === 'text-ref' && update.reference === true
     )
   );
-  assert.ok(applied.updates.every((update: any) => typeof update.dbm === 'number'));
+  assert.ok(applied.updates.every((update: any) => typeof update.db === 'number'));
   const after = await getGraph();
   const textIds = new Set(
     after.nodes.filter((node: any) => node.type === 'text').map((node: any) => node.id)
@@ -453,19 +453,19 @@ test('query log apply-dbm normalizes referenced text weights to linear sum 1', a
     (edge: any) => edge.key[1] === 'agent-seed' && textIds.has(edge.key[0])
   );
   const weightSum = incomingTextEdges.reduce(
-    (sum: number, edge: any) => sum + 10 ** (edge.dbm / 10),
+    (sum: number, edge: any) => sum + 10 ** (edge.db / 10),
     0
   );
   assert.ok(Math.abs(weightSum - 1) <= 1e-5);
   const refDb = incomingTextEdges
     .filter((edge: any) => ['text-ref', 'text-ref2'].includes(edge.key[0]))
-    .map((edge: any) => edge.dbm);
+    .map((edge: any) => edge.db);
   const otherDb = incomingTextEdges
     .filter((edge: any) => !['text-ref', 'text-ref2'].includes(edge.key[0]))
-    .map((edge: any) => edge.dbm);
+    .map((edge: any) => edge.db);
   assert.equal(refDb.length, 2);
   assert.ok(refDb.every((db: number) => otherDb.every((other: number) => db > other)));
-  nextToolDbms = [-20];
+  nextToolDbs = [-20];
 });
 
 test('canvas /api/sync and MCP recall share one SQLite DB', async () => {
@@ -493,9 +493,9 @@ test('canvas /api/sync and MCP recall share one SQLite DB', async () => {
 
   const payload = await callTool(
     'recall_facts',
-    { agentId: 'agent-shared', dbm: -10 },
+    { agentId: 'agent-shared', db: -10 },
     40
   );
   assert.ok(payload.facts.some((fact: any) => fact.id === 'text-shared-db'));
-  assert.equal(payload.dbm, -10);
+  assert.equal(payload.db, -10);
 });

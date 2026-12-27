@@ -24,8 +24,8 @@ export type EdgeKey = [string, string];
 export interface FieldEdge {
   /** Canonical edge key = [src, dst]. */
   key: EdgeKey;
-  /** Connection strength in dBm. */
-  dbm: number;
+  /** Connection strength in dB. */
+  db: number;
 }
 
 export interface FieldGraph {
@@ -34,9 +34,9 @@ export interface FieldGraph {
   edges: FieldEdge[];
 }
 
-export interface DbmInfo {
-  dbm: number;
-  /** Number of 10 dB steps below 0 dBm */
+export interface DbInfo {
+  db: number;
+  /** Number of 10 dB steps below 0 dB */
   k: number;
   /** Maximum recalled cards */
   limit: number;
@@ -52,7 +52,7 @@ export interface RecalledFact {
 export interface RecallResult {
   agentId: string;
   facts: RecalledFact[];
-  dbm: number;
+  db: number;
   limit: number;
   addedEdges: number;
   updatedEdges: number;
@@ -77,7 +77,7 @@ export function parseEdgeKey(value: unknown): EdgeKey | null {
   return from && to ? [from, to] : null;
 }
 
-export function normalizeDbm(value: unknown): number {
+export function normalizeRecallDb(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(n)) return -10;
   const clamped = Math.max(-200, Math.min(0, n));
@@ -92,10 +92,10 @@ export function normalizeEdgeDb(value: unknown): number {
   return Math.round(clamped * 1e6) / 1e6;
 }
 
-export function dbmInfo(dbmInput: unknown): DbmInfo {
-  const dbm = normalizeDbm(dbmInput);
-  const k = Math.max(0, Math.floor(-dbm / 10));
-  return { dbm, k, limit: 1 + 2 * k };
+export function dbInfo(dbInput: unknown): DbInfo {
+  const db = normalizeRecallDb(dbInput);
+  const k = Math.max(0, Math.floor(-db / 10));
+  return { db, k, limit: 1 + 2 * k };
 }
 
 export function cloneGraph(graph: FieldGraph): FieldGraph {
@@ -104,7 +104,7 @@ export function cloneGraph(graph: FieldGraph): FieldGraph {
     nodes: graph.nodes.map((node) => ({ ...node })),
     edges: graph.edges.map((edge) => ({
       key: edgeKey(edge.key[0], edge.key[1]),
-      dbm: normalizeEdgeDb(edge.dbm),
+      db: normalizeEdgeDb(edge.db),
     })),
   };
 }
@@ -122,7 +122,7 @@ export function createInitialGraph(): FieldGraph {
         type: 'text',
         x: 50,
         y: 150,
-        text: '事实写在这里：Agent 只通过 tools 按 dBm 强度召回它，dBm 只存在连线上。',
+        text: '事实写在这里：Agent 只通过 tools 按 dB 强度召回它，dB 只存在连线上。',
         createdAt: now,
       },
       {
@@ -138,7 +138,7 @@ export function createInitialGraph(): FieldGraph {
     edges: [
       {
         key: edgeKey(textId, agentId),
-        dbm: -10,
+        db: -10,
       },
     ],
   };
@@ -257,7 +257,7 @@ function pushEdge(
   graph: FieldGraph,
   from: string,
   to: string,
-  dbm: number
+  db: number
 ): FieldEdge | null {
   const fromNode = graph.nodes.find((n) => n.id === from);
   const toNode = graph.nodes.find((n) => n.id === to);
@@ -266,20 +266,20 @@ function pushEdge(
   if (toNode.type !== 'agent') return null;
   const existing = graph.edges.find((e) => e.key[0] === from && e.key[1] === to);
   if (existing) {
-    existing.dbm = dbm;
+    existing.db = db;
     return null;
   }
-  const edge: FieldEdge = { key: edgeKey(from, to), dbm };
+  const edge: FieldEdge = { key: edgeKey(from, to), db };
   graph.edges.push(edge);
   return edge;
 }
 
 export function recallFacts(
   input: FieldGraph,
-  args: { agentId: string; dbm?: number }
+  args: { agentId: string; db?: number }
 ): RecallResult {
-  const dbm = normalizeDbm(args.dbm);
-  const info = dbmInfo(dbm);
+  const db = normalizeRecallDb(args.db);
+  const info = dbInfo(db);
   const graph = cloneGraph(input);
   const agent = graph.nodes.find(
     (node) => node.id === args.agentId && node.type === 'agent'
@@ -296,20 +296,20 @@ export function recallFacts(
       (edge) => edge.key[0] === fact.id && edge.key[1] === agent.id
     );
     if (existing) {
-      if (existing.dbm !== dbm) {
-        existing.dbm = dbm;
+      if (existing.db !== db) {
+        existing.db = db;
         updatedEdges += 1;
       }
       continue;
     }
-    const created = pushEdge(graph, fact.id, agent.id, dbm);
+    const created = pushEdge(graph, fact.id, agent.id, db);
     if (created) addedEdges += 1;
   }
 
   return {
     agentId: agent.id,
     facts,
-    dbm,
+    db,
     limit: info.limit,
     addedEdges,
     updatedEdges,
@@ -317,19 +317,19 @@ export function recallFacts(
   };
 }
 
-/** Modify the dBm of one existing edge identified by its [src, dst] key. */
-export function setEdgeDbm(
+/** Modify the dB of one existing edge identified by its [src, dst] key. */
+export function setEdgeDb(
   input: FieldGraph,
-  args: { key?: unknown; dbm: unknown }
+  args: { key?: unknown; db: unknown }
 ): {
   graph: FieldGraph;
   key: EdgeKey;
   edge: FieldEdge;
-  previousDbm: number;
+  previousDb: number;
   changed: boolean;
 } {
-  if (args.dbm === undefined || args.dbm === null || args.dbm === '') {
-    throw new Error('dbm is required');
+  if (args.db === undefined || args.db === null || args.db === '') {
+    throw new Error('db is required');
   }
   const requestedKey = parseEdgeKey(args.key);
   if (!requestedKey) {
@@ -343,15 +343,15 @@ export function setEdgeDbm(
   if (!edge) {
     throw new Error(`Edge not found for key: ${JSON.stringify(requestedKey)}`);
   }
-  const dbm = normalizeEdgeDb(args.dbm);
-  const previousDbm = edge.dbm;
-  edge.dbm = dbm;
+  const db = normalizeEdgeDb(args.db);
+  const previousDb = edge.db;
+  edge.db = db;
   return {
     graph,
     key: edge.key,
     edge,
-    previousDbm,
-    changed: previousDbm !== dbm,
+    previousDb,
+    changed: previousDb !== db,
   };
 }
 

@@ -8,10 +8,10 @@ import {
   cloneGraph,
   graphStats,
   isFieldGraph,
-  normalizeDbm,
+  normalizeRecallDb,
   normalizeEdgeDb,
   recallFacts,
-  setEdgeDbm,
+  setEdgeDb,
 } from '../src/engine/deckflow.ts';
 import type { FieldGraph } from '../src/engine/deckflow.ts';
 import { DeckFlowDb } from './deckflowDb.ts';
@@ -35,13 +35,13 @@ export interface DeckFlowAppOptions {
 }
 
 interface AgentRecallCall {
-  dbm: number;
+  db: number;
   factIds: string[];
 }
 
 interface AgentRunEvent {
   at: string;
-  tool: 'recall_facts' | 'set_dbm';
+  tool: 'recall_facts' | 'set_db';
   arguments: Record<string, unknown>;
   returned?: number;
   factIds?: string[];
@@ -51,14 +51,14 @@ interface AgentRunEvent {
 
 interface AgentRunState {
   startedAt: string;
-  dbm: number | null;
+  db: number | null;
   factIds: Set<string>;
   calls: AgentRecallCall[];
   events: AgentRunEvent[];
 }
 
 interface AgentRunSummary {
-  dbm: number | null;
+  db: number | null;
   calls: AgentRecallCall[];
   events: AgentRunEvent[];
 }
@@ -72,23 +72,23 @@ const MCP_TOOLS = [
   {
     name: 'recall_facts',
     description:
-      '按指定 agent + dBm 调取画布上的其他 text/agent 卡，并把这些卡到该 agent 的连线 dBm 写成该值；0 dBm 召回 1 张，-10 召回 3 张，-20 召回 5 张…（范围 0 ~ -200）。',
+      '按指定 agent + dB 调取画布上的其他 text/agent 卡，并把这些卡到该 agent 的连线 dB 写成该值；0 dB 召回 1 张，-10 召回 3 张，-20 召回 5 张…（范围 0 ~ -200）。',
     inputSchema: {
       type: 'object',
       properties: {
         agentId: { type: 'string', description: '目标 agent 节点 id' },
-        dbm: {
+        db: {
           type: 'number',
-          description: '调阅强度 dBm：0、-10、-20、-30…',
+          description: '调阅强度 dB：0、-10、-20、-30…',
         },
       },
-      required: ['agentId', 'dbm'],
+      required: ['agentId', 'db'],
     },
   },
   {
-    name: 'set_dbm',
+    name: 'set_db',
     description:
-      '修改画布上一条已有连线的 dBm（写回统一 DB）；key 是二元数组 [src, dst]。dBm 可反复修改，范围 0 ~ -200，自动按 10 对齐。',
+      '修改画布上一条已有连线的 dB（写回统一 DB）；key 是二元数组 [src, dst]。dB 可反复修改，范围 0 ~ -200，自动按 10 对齐。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -99,9 +99,9 @@ const MCP_TOOLS = [
           maxItems: 2,
           description: '连线 key = [src, dst]（两个节点 id 的二元数组）',
         },
-        dbm: { type: 'number', description: '新的 dBm 值：0、-10、-20、-30…' },
+        db: { type: 'number', description: '新的 dB 值：0、-10、-20、-30…' },
       },
-      required: ['key', 'dbm'],
+      required: ['key', 'db'],
     },
   },
 ];
@@ -116,11 +116,11 @@ interface QueryLogRecord {
   model: string | null;
   prompt: string;
   answer: string;
-  dbm: number | null;
+  db: number | null;
   calls: AgentRecallCall[];
   trajectory: AgentRunEvent[];
   resultFactId: string | null;
-  edges: Array<{ key: [string, string]; dbm: number }>;
+  edges: Array<{ key: [string, string]; db: number }>;
   textEdgeCount: number;
   /** Linear weight sum of all text -> agent edges: Σ 10^(db/10). Target = 1. */
   textWeightSum: number;
@@ -150,7 +150,7 @@ function textIncomingWeightMetrics(
   const incoming = graph.edges.filter(
     (edge) => edge.key[1] === agentId && textIds.has(edge.key[0])
   );
-  const weightSum = incoming.reduce((sum, edge) => sum + 10 ** (edge.dbm / 10), 0);
+  const weightSum = incoming.reduce((sum, edge) => sum + 10 ** (edge.db / 10), 0);
   return {
     textEdgeCount: incoming.length,
     weightSum,
@@ -267,7 +267,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   app.locals.queryLogPath = queryLogPath;
 
   // Per-agent run state shared by the canvas MCP endpoint and the /fn wrapper.
-  // This is how the last recall_facts dBm used to reach the conclusion becomes authoritative.
+  // This is how the last recall_facts dB used to reach the conclusion becomes authoritative.
   const activeAgentRuns = new Map<string, AgentRunState>();
 
   function syncGraph(next: unknown): FieldGraph {
@@ -286,26 +286,26 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     if (name === 'recall_facts') {
       const agentId = String(args.agentId ?? '');
       if (!agentId) throw new Error('agentId is required');
-      if (args.dbm === undefined || args.dbm === null || args.dbm === '') {
-        throw new Error('dbm is required');
+      if (args.db === undefined || args.db === null || args.db === '') {
+        throw new Error('db is required');
       }
       const current = targetDb.readGraph();
       const result = recallFacts(current, {
         agentId,
-        dbm: normalizeDbm(args.dbm),
+        db: normalizeRecallDb(args.db),
       });
       targetDb.writeGraph(result.graph);
 
       const activeRun = activeAgentRuns.get(agentId);
       if (activeRun) {
         const factIds = result.facts.map((fact) => fact.id);
-        activeRun.dbm = result.dbm;
-        activeRun.calls.push({ dbm: result.dbm, factIds });
+        activeRun.db = result.db;
+        activeRun.calls.push({ db: result.db, factIds });
         for (const factId of factIds) activeRun.factIds.add(factId);
         activeRun.events.push({
           at: new Date().toISOString(),
           tool: 'recall_facts',
-          arguments: { agentId, dbm: result.dbm },
+          arguments: { agentId, db: result.db },
           returned: factIds.length,
           factIds,
           facts: result.facts.map((fact) => ({
@@ -319,11 +319,11 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       return { ...result, graph: undefined };
     }
 
-    if (name === 'set_dbm') {
+    if (name === 'set_db') {
       const current = targetDb.readGraph();
-      const result = setEdgeDbm(current, {
+      const result = setEdgeDb(current, {
         key: args.key,
-        dbm: args.dbm,
+        db: args.db,
       });
       targetDb.writeGraph(result.graph);
       const targetAgentId = Array.isArray(result.key) ? String(result.key[1] ?? '') : '';
@@ -331,14 +331,14 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       if (activeRun) {
         activeRun.events.push({
           at: new Date().toISOString(),
-          tool: 'set_dbm',
-          arguments: { key: result.key, dbm: result.edge.dbm },
+          tool: 'set_db',
+          arguments: { key: result.key, db: result.edge.db },
           result: { changed: result.changed },
         });
       }
       return {
         key: result.key,
-        dbm: result.edge.dbm,
+        db: result.edge.db,
         changed: result.changed,
       };
     }
@@ -349,11 +349,11 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   function createContext(targetDb: DeckFlowDb, contextOptions: ContextOptions = {}) {
     const snapshot = (agentId: string) => {
       const run = activeAgentRuns.get(agentId);
-      if (!run) return { dbm: null, calls: [] as AgentRecallCall[] };
+      if (!run) return { db: null, calls: [] as AgentRecallCall[] };
       return {
-        dbm: run.dbm,
+        db: run.db,
         calls: run.calls.map((call) => ({
-          dbm: call.dbm,
+          db: call.db,
           factIds: [...call.factIds],
         })),
       };
@@ -367,7 +367,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       beginAgentRun: (agentId: string) => {
         activeAgentRuns.set(agentId, {
           startedAt: new Date().toISOString(),
-          dbm: null,
+          db: null,
           factIds: new Set(),
           calls: [],
           events: [],
@@ -377,27 +377,27 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       finalizeAgentRun: (agentId: string): AgentRunSummary => {
         const run = activeAgentRuns.get(agentId);
         activeAgentRuns.delete(agentId);
-        if (!run) return { dbm: null, calls: [] as AgentRecallCall[], events: [] };
-        if (run.dbm !== null) {
-          // The final conclusion dBm applies to every edge touched during this run.
+        if (!run) return { db: null, calls: [] as AgentRecallCall[], events: [] };
+        if (run.db !== null) {
+          // The final conclusion dB applies to every edge touched during this run.
           const graph = targetDb.readGraph();
           let changed = false;
           for (const edge of graph.edges) {
             if (
               edge.key[1] === agentId &&
               run.factIds.has(edge.key[0]) &&
-              edge.dbm !== run.dbm
+              edge.db !== run.db
             ) {
-              edge.dbm = run.dbm;
+              edge.db = run.db;
               changed = true;
             }
           }
           if (changed) targetDb.writeGraph(graph);
         }
         return {
-          dbm: run.dbm,
+          db: run.db,
           calls: run.calls.map((call) => ({
-            dbm: call.dbm,
+            db: call.db,
             factIds: [...call.factIds],
           })),
           events: run.events.map((event) => ({ ...event })),
@@ -429,7 +429,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   // Turn one query log into normalized reference weights: text cards referenced by
   // the answer become the strong group, then every text -> agent edge is normalized
   // in linear power so Σ 10^(db/10) = 1 (total 0 dB).
-  app.post('/api/query-logs/:id/apply-dbm', (req, res) => {
+  app.post('/api/query-logs/:id/apply-db', (req, res) => {
     try {
       const log = findQueryLog(queryLogPath, String(req.params.id));
       if (!log) {
@@ -477,7 +477,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       const previousBySource = new Map<string, number>();
       for (const edge of next.edges) {
         if (edge.key[1] === agent.id && textIds.has(edge.key[0])) {
-          previousBySource.set(edge.key[0], edge.dbm);
+          previousBySource.set(edge.key[0], edge.db);
         }
       }
       for (const textId of references) {
@@ -485,7 +485,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           (edge) => edge.key[0] === textId && edge.key[1] === agent.id
         );
         if (!exists) {
-          next.edges.push({ key: [textId, agent.id], dbm: -200 });
+          next.edges.push({ key: [textId, agent.id], db: -200 });
         }
       }
 
@@ -497,7 +497,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       const rawEntries = incomingTextEdges.map((edge) => ({
         edge,
         isReference: refSet.has(edge.key[0]),
-        weight: refSet.has(edge.key[0]) ? 1 : 10 ** (edge.dbm / 10),
+        weight: refSet.has(edge.key[0]) ? 1 : 10 ** (edge.db / 10),
       }));
       const totalRaw = rawEntries.reduce((sum, entry) => sum + entry.weight, 0);
       if (!(totalRaw > 0)) {
@@ -507,23 +507,23 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
 
       const updates: Array<{
         key: [string, string];
-        previousDbm: number | null;
-        dbm: number;
+        previousDb: number | null;
+        db: number;
         created: boolean;
         changed: boolean;
         reference: boolean;
       }> = [];
       for (const { edge, isReference, weight } of rawEntries) {
         const hasPrevious = previousBySource.has(edge.key[0]);
-        const previousDbm = hasPrevious ? previousBySource.get(edge.key[0])! : null;
+        const previousDb = hasPrevious ? previousBySource.get(edge.key[0])! : null;
         const db = normalizeEdgeDb(10 * Math.log10(weight / totalRaw));
-        edge.dbm = db;
+        edge.db = db;
         updates.push({
           key: [...edge.key] as [string, string],
-          previousDbm,
-          dbm: db,
+          previousDb,
+          db: db,
           created: !hasPrevious,
-          changed: previousDbm !== db,
+          changed: previousDb !== db,
           reference: isReference,
         });
       }
@@ -590,7 +590,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'deckflow', version: '0.2.0' },
           instructions:
-            'DeckFlow canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + dbm to recall other text/agent cards and set their edge dBm) and set_dbm (change an existing [src, dst] edge dBm).',
+            'DeckFlow canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards and set their edge dB) and set_db (change an existing [src, dst] edge dB).',
         },
       });
       return;
@@ -698,12 +698,12 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           ? (result as Record<string, unknown>)
           : {};
       if (finalized) {
-        resultRecord.dbm = finalized.dbm;
+        resultRecord.db = finalized.db;
         resultRecord.toolCalls = finalized.calls.map((call) => ({
           tool: 'recall_facts',
           arguments: {
             agentId: typeof resultRecord.agentId === 'string' ? resultRecord.agentId : inputAgentId,
-            dbm: call.dbm,
+            db: call.db,
           },
           returned: call.factIds.length,
         }));
@@ -749,9 +749,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         model: queryModel,
         prompt: queryPrompt,
         answer: typeof resultRecord.answer === 'string' ? resultRecord.answer : '',
-        dbm: finalized?.dbm ?? null,
+        db: finalized?.db ?? null,
         calls: (finalized?.calls ?? []).map((call) => ({
-          dbm: call.dbm,
+          db: call.db,
           factIds: [...call.factIds],
         })),
         trajectory: (finalized?.events ?? []).map((event) => ({ ...event })),
@@ -760,7 +760,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         edges: loggedAgentId
           ? graph.edges
               .filter((edge) => edge.key[1] === loggedAgentId)
-              .map((edge) => ({ key: edge.key, dbm: edge.dbm }))
+              .map((edge) => ({ key: edge.key, db: edge.db }))
           : [],
         textEdgeCount: weightMetrics.textEdgeCount,
         textWeightSum: weightMetrics.weightSum,

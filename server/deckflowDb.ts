@@ -26,7 +26,7 @@ interface NodeRow {
 interface EdgeRow {
   from_node: string;
   to_node: string;
-  dbm: number;
+  db: number;
 }
 
 /**
@@ -72,7 +72,7 @@ export class DeckFlowDb {
       CREATE TABLE IF NOT EXISTS edges (
         from_node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
         to_node TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
-        dbm REAL NOT NULL,
+        db REAL NOT NULL,
         PRIMARY KEY (from_node, to_node)
       );
     `);
@@ -87,7 +87,7 @@ export class DeckFlowDb {
       .all() as unknown as NodeRow[];
     const edgeRows = this.db
       .prepare(
-        `SELECT from_node, to_node, dbm
+        `SELECT from_node, to_node, db
          FROM edges ORDER BY rowid ASC`
       )
       .all() as unknown as EdgeRow[];
@@ -105,7 +105,7 @@ export class DeckFlowDb {
 
     const edges: FieldEdge[] = edgeRows.map((row) => ({
       key: edgeKey(row.from_node, row.to_node),
-      dbm: Number(row.dbm),
+      db: Number(row.db),
     }));
 
     return { version: 1, nodes, edges };
@@ -137,10 +137,10 @@ export class DeckFlowDb {
       }
 
       const insertEdge = this.db.prepare(
-        `INSERT INTO edges (from_node, to_node, dbm) VALUES (?, ?, ?)`
+        `INSERT INTO edges (from_node, to_node, db) VALUES (?, ?, ?)`
       );
       for (const edge of graph.edges) {
-        insertEdge.run(edge.key[0], edge.key[1], edge.dbm);
+        insertEdge.run(edge.key[0], edge.key[1], edge.db);
       }
 
       this.db.exec('COMMIT');

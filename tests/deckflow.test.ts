@@ -3,11 +3,11 @@ import test from 'node:test';
 import {
   appendAgentResultFact,
   createInitialGraph,
-  dbmInfo,
+  dbInfo,
   edgeKey,
-  normalizeDbm,
+  normalizeRecallDb,
   recallFacts,
-  setEdgeDbm,
+  setEdgeDb,
 } from '../src/engine/deckflow.ts';
 import type { FieldNode } from '../src/engine/deckflow.ts';
 
@@ -26,40 +26,40 @@ test('initial graph: one text, one agent, one latent edge', () => {
   assert.equal(to?.type, 'agent');
 });
 
-test('edge key is [src, dst] and dBm is mutable via setEdgeDbm', () => {
+test('edge key is [src, dst] and dB is mutable via setEdgeDb', () => {
   const graph = createInitialGraph();
   const key = ['text-seed', 'agent-seed'];
-  const first = setEdgeDbm(graph, { key, dbm: -20 });
+  const first = setEdgeDb(graph, { key, db: -20 });
   assert.deepEqual(first.key, key);
-  assert.equal(first.previousDbm, -10);
+  assert.equal(first.previousDb, -10);
   assert.equal(first.changed, true);
-  assert.equal(first.graph.edges[0].dbm, -20);
+  assert.equal(first.graph.edges[0].db, -20);
   assert.deepEqual(first.graph.edges[0].key, key);
 
-  const second = setEdgeDbm(first.graph, { key, dbm: 0 });
+  const second = setEdgeDb(first.graph, { key, db: 0 });
   assert.deepEqual(second.key, key);
-  assert.equal(second.previousDbm, -20);
-  assert.equal(second.graph.edges[0].dbm, 0);
-  const fractional = setEdgeDbm(second.graph, { key, dbm: -4.768 });
-  assert.equal(fractional.graph.edges[0].dbm, -4.768);
+  assert.equal(second.previousDb, -20);
+  assert.equal(second.graph.edges[0].db, 0);
+  const fractional = setEdgeDb(second.graph, { key, db: -4.768 });
+  assert.equal(fractional.graph.edges[0].db, -4.768);
   assert.throws(
-    () => setEdgeDbm(second.graph, { key: ['no-such-edge', 'agent-seed'], dbm: -10 }),
+    () => setEdgeDb(second.graph, { key: ['no-such-edge', 'agent-seed'], db: -10 }),
     /Edge not found/
   );
-  assert.throws(() => setEdgeDbm(second.graph, { key: 'bad', dbm: -10 }), /edge key/);
+  assert.throws(() => setEdgeDb(second.graph, { key: 'bad', db: -10 }), /edge key/);
 });
 
-test('dBm mapping: 0 strict, negative widens recall limit', () => {
-  assert.equal(normalizeDbm(5), 0);
-  assert.equal(normalizeDbm(-5), -10);
-  assert.equal(normalizeDbm(-29), -30);
+test('dB mapping: 0 strict, negative widens recall limit', () => {
+  assert.equal(normalizeRecallDb(5), 0);
+  assert.equal(normalizeRecallDb(-5), -10);
+  assert.equal(normalizeRecallDb(-29), -30);
   assert.deepEqual(
-    [0, -10, -20, -30].map((value) => dbmInfo(value).limit),
+    [0, -10, -20, -30].map((value) => dbInfo(value).limit),
     [1, 3, 5, 7]
   );
 });
 
-test('recall_facts picks other text/agent cards and writes their edge dBm', () => {
+test('recall_facts picks other text/agent cards and writes their edge dB', () => {
   const graph = createInitialGraph();
   graph.nodes[1].prompt = '强度规则 另一个agent';
   const otherAgent: FieldNode = {
@@ -81,7 +81,7 @@ test('recall_facts picks other text/agent cards and writes their edge dBm', () =
   };
   graph.nodes.push(otherAgent, extraText);
 
-  const atMinus10 = recallFacts(graph, { agentId: 'agent-seed', dbm: -10 });
+  const atMinus10 = recallFacts(graph, { agentId: 'agent-seed', db: -10 });
   assert.equal(atMinus10.limit, 3);
   assert.equal(atMinus10.facts.length, 3);
   assert.ok(atMinus10.facts.some((fact) => fact.type === 'text'));
@@ -91,15 +91,15 @@ test('recall_facts picks other text/agent cards and writes their edge dBm', () =
     (edge) => edge.key[0] === 'agent-other' && edge.key[1] === 'agent-seed'
   );
   assert.ok(agentEdge);
-  assert.equal(agentEdge.dbm, -10);
+  assert.equal(agentEdge.db, -10);
 
-  const atZero = recallFacts(graph, { agentId: 'agent-seed', dbm: 0 });
+  const atZero = recallFacts(graph, { agentId: 'agent-seed', db: 0 });
   assert.equal(atZero.limit, 1);
   assert.equal(atZero.facts.length, 1);
   assert.ok(atZero.graph.edges.every((edge) => edge.key[1] === 'agent-seed'));
 });
 
-test('agent-to-agent edges can have their dBm changed later', () => {
+test('agent-to-agent edges can have their dB changed later', () => {
   const graph = createInitialGraph();
   graph.nodes.push({
     id: 'agent-other',
@@ -110,11 +110,11 @@ test('agent-to-agent edges can have their dBm changed later', () => {
     prompt: '测试中继 agent 卡片',
     createdAt: 2,
   });
-  const recalled = recallFacts(graph, { agentId: 'agent-seed', dbm: -10 });
+  const recalled = recallFacts(graph, { agentId: 'agent-seed', db: -10 });
   const key = ['agent-other', 'agent-seed'];
-  const changed = setEdgeDbm(recalled.graph, { key, dbm: -30 });
+  const changed = setEdgeDb(recalled.graph, { key, db: -30 });
   assert.deepEqual(changed.key, key);
-  assert.equal(changed.edge.dbm, -30);
+  assert.equal(changed.edge.db, -30);
 });
 
 test('appendAgentResultFact adds a standalone text fact below the producing agent', () => {
@@ -125,7 +125,7 @@ test('appendAgentResultFact adds a standalone text fact below the producing agen
   });
   assert.equal(appended.node.type, 'text');
   assert.equal('origin' in appended.node, false);
-  assert.equal('dbm' in appended.node, false);
+  assert.equal('db' in appended.node, false);
   assert.ok(appended.node.y > appended.graph.nodes.find((node) => node.id === 'agent-seed')!.y + 180);
   assert.equal(appended.graph.nodes.length, 3);
   assert.equal(appended.graph.edges.length, 1);
