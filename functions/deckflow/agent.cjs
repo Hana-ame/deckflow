@@ -1,7 +1,7 @@
 /**
  * pi-runner function contract: module.exports = { main, testCases }.
  * `main` runs exactly one round through the local pi-runner. The workspace gets
- * the DeckFlow skill (skills/deckflow/SKILL.md) and its deferred MCP declaration;
+ * the canvas skill (skills/canvas/SKILL.md) and its deferred MCP declaration;
  * the agent decides whether it needs the skill/MCP tools and its own recall dB.
  * The dB of the final recall call that produced the conclusion is authoritative.
  */
@@ -83,7 +83,7 @@ async function requestJson(url, options = {}, timeoutMs = 30000) {
   }
 }
 
-const SKILL_NAME = 'deckflow';
+const SKILL_NAME = 'canvas';
 const SKILL_SOURCE_DIR = path.resolve(__dirname, '../../skills', SKILL_NAME);
 
 function prepareWorkspace({ nodeId, baseUrl, isolated }) {
@@ -121,7 +121,7 @@ async function runThroughPiRunner({ modelSpec, message, baseUrl, isolated }) {
   try {
     const body = {
       backend: 'pi',
-      // Default base tools stay available; DeckFlow MCP comes from the skill's
+      // Default base tools stay available; canvas MCP comes from the skill's
       // deferred mcp.json and is loaded only when the skill is needed.
       toolProfile: 'full',
       workdir: workspaceDir,
@@ -176,7 +176,7 @@ async function main(input, ctx) {
   const prompt = String((input && input.prompt) || '');
 
   const message = [
-    `你是 DeckFlow 画布上的单轮 Agent（agentId=${agentId}）。`,
+    `你是事实画布上的单轮 Agent（agentId=${agentId}）。`,
     '按可用 skill 的说明决定是否需要使用工具。只输出最终答案。',
     '',
     '用户 Prompt：',
@@ -226,11 +226,11 @@ async function main(input, ctx) {
 
 const testCases = [
   {
-    name: 'single round via DeckFlow MCP tool',
+    name: 'single round via canvas MCP tool',
     input: {
       agentId: 'agent-seed',
       model: DEFAULT_MODEL,
-      prompt: 'DeckFlow 的强度规则是什么？',
+      prompt: '这个画布的规则和用法是什么？',
     },
   },
   {
@@ -246,7 +246,7 @@ const testCases = [
     input: {
       agentId: 'agent-seed',
       model: DEFAULT_MODEL,
-      prompt: '请用 -20 dB 召回 DeckFlow 的强度规则。',
+      prompt: '请用 -20 dB 召回本画布的说明卡片。',
     },
   },
 ];

@@ -109,6 +109,15 @@ export function cloneGraph(graph: FieldGraph): FieldGraph {
   };
 }
 
+const HIDDEN_BRAND_PATTERN = /(?:deckflow|flowdeck|sourcefield)/gi;
+
+/** Display-safe text: the webpage never shows the hidden product names. */
+export function hideHiddenBrand(text: string): string {
+  return String(text ?? '')
+    .replace(/(?:deckflow|flowdeck|sourcefield)\s*(?=[\u3400-\u9fff])/gi, '本画布')
+    .replace(HIDDEN_BRAND_PATTERN, '本画布');
+}
+
 export function createInitialGraph(): FieldGraph {
   const now = Date.now();
   const textId = 'text-seed';
@@ -131,7 +140,7 @@ export function createInitialGraph(): FieldGraph {
         x: 820,
         y: 150,
         model: 'sensenova/sensenova-6.8-flash-lite',
-        prompt: '通过 tools 召回本画布的说明卡片，简要介绍这个画布的规则和用法。',
+        prompt: '先用 recall_facts 召回画布上的说明卡片，再简要介绍这个画布的规则和用法。',
         createdAt: now + 1,
       },
       {

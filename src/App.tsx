@@ -5,6 +5,7 @@ import {
   addManualNode,
   cloneGraph,
   createInitialGraph,
+  hideHiddenBrand,
   isFieldGraph,
 } from './engine/deckflow';
 import type { FieldEdge, FieldGraph, FieldNode } from './engine/deckflow';
@@ -150,10 +151,16 @@ export default function App() {
   }, []);
 
   const updateNode = useCallback((nodeId: string, patch: Partial<FieldNode>) => {
+    const safePatch =
+      typeof patch.text === 'string'
+        ? { ...patch, text: hideHiddenBrand(patch.text) }
+        : typeof patch.prompt === 'string'
+          ? { ...patch, prompt: hideHiddenBrand(patch.prompt) }
+          : patch;
     setGraph((current) => ({
       ...current,
       nodes: current.nodes.map((node) =>
-        node.id === nodeId ? { ...node, ...patch } : node
+        node.id === nodeId ? { ...node, ...safePatch } : node
       ),
     }));
   }, []);
@@ -376,7 +383,7 @@ export default function App() {
               </div>
               <textarea
                 aria-label="文本"
-                value={node.text ?? ''}
+                value={hideHiddenBrand(node.text ?? '')}
                 onChange={(event) => updateNode(node.id, { text: event.target.value })}
                 rows={2}
                 placeholder="路径 + 标题…"
@@ -433,7 +440,7 @@ export default function App() {
               />
               <textarea
                 aria-label="Prompt"
-                value={node.prompt ?? ''}
+                value={hideHiddenBrand(node.prompt ?? '')}
                 onChange={(event) => updateNode(node.id, { prompt: event.target.value })}
                 rows={3}
                 placeholder="Prompt"

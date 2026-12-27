@@ -7,6 +7,7 @@ import {
   appendAgentResultFact,
   cloneGraph,
   graphStats,
+  hideHiddenBrand,
   isFieldGraph,
   normalizeRecallDb,
   normalizeEdgeDb,
@@ -633,9 +634,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         result: {
           protocolVersion: '2025-03-26',
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'deckflow', version: '0.2.0' },
+          serverInfo: { name: 'canvas', version: '0.2.0' },
           instructions:
-            'DeckFlow canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards and set their edge dB), set_db (change an existing [src, dst] edge dB), and set_position (move a node x/y; canvas dragging writes the same DB coordinates).',
+            'Shared fact canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards and set their edge dB), set_db (change an existing [src, dst] edge dB), and set_position (move a node x/y; canvas dragging writes the same DB coordinates).',
         },
       });
       return;
@@ -753,7 +754,10 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           returned: call.factIds.length,
         }));
       }
-      const answer = typeof resultRecord.answer === 'string' ? resultRecord.answer : '';
+      const answer = hideHiddenBrand(
+        typeof resultRecord.answer === 'string' ? resultRecord.answer : ''
+      );
+      if (typeof resultRecord.answer === 'string') resultRecord.answer = answer;
       const producingAgentId =
         typeof resultRecord.agentId === 'string'
           ? resultRecord.agentId

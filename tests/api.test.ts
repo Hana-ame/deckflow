@@ -50,10 +50,10 @@ before(async () => {
         lastWorkspaceSnapshot = {
           mcp: mcpRaw ? JSON.parse(mcpRaw) : null,
           skill: readOptional(
-            path.join(workdir, '.pi', 'skills', 'deckflow', 'SKILL.md')
+            path.join(workdir, '.pi', 'skills', 'canvas', 'SKILL.md')
           ),
           skillTemplateCopied: fs.existsSync(
-            path.join(workdir, '.pi', 'skills', 'deckflow', 'mcp.json')
+            path.join(workdir, '.pi', 'skills', 'canvas', 'mcp.json')
           ),
           settings: readOptional(path.join(workdir, '.pi', 'settings.json')),
         };
@@ -100,7 +100,9 @@ before(async () => {
         outputText: done
           ? String(lastPromptBody.message || '').includes('引用日志')
             ? '答案参考 notes/text-ref.md 与 notes/text-ref2.md。'
-            : `fake pi-runner answer model=${lastPromptBody.provider}/${lastPromptBody.model}`
+            : String(lastPromptBody.message || '').includes('品牌清理测试')
+              ? 'DeckFlow 的规则已在本画布中说明。'
+              : `fake pi-runner answer model=${lastPromptBody.provider}/${lastPromptBody.model}`
           : '',
         lastStopReason: '',
         state: { isStreaming: !done },
@@ -209,7 +211,7 @@ test('MCP exposes exactly recall_facts, set_db and set_position', async () => {
     { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test' } },
     1
   );
-  assert.equal(init.result?.serverInfo?.name, 'deckflow');
+  assert.equal(init.result?.serverInfo?.name, 'canvas');
 
   const tools = await rpc('tools/list', {}, 2);
   assert.deepEqual(
@@ -339,7 +341,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
       input: {
         agentId: 'agent-seed',
         model: 'sensenova/sensenova-6.8-flash-lite',
-        prompt: 'DeckFlow 的强度规则是什么？',
+        prompt: '这个画布的规则和用法是什么？',
       },
     }),
   });
@@ -359,17 +361,20 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(lastPromptBody.toolProfile, 'full');
   assert.match(String(lastPromptBody.workdir), /agent-workspaces/);
   assert.match(lastPromptBody.message, /agentId=agent-seed/);
-  assert.doesNotMatch(lastPromptBody.message, /mcp__deckflow__/);
-  assert.match(lastPromptBody.message, /DeckFlow 的强度规则是什么？/);
+  assert.doesNotMatch(lastPromptBody.message, /mcp__/);
+  assert.doesNotMatch(lastPromptBody.message, /deckflow/i);
+  assert.match(lastPromptBody.message, /这个画布的规则和用法是什么？/);
   assert.equal(
-    lastWorkspaceSnapshot.mcp?.mcpServers?.deckflow?.url,
+    lastWorkspaceSnapshot.mcp?.mcpServers?.canvas?.url,
     `${baseUrl}/mcp`
   );
   assert.equal(
-    lastWorkspaceSnapshot.mcp?.mcpServers?.deckflow?.exposure,
+    lastWorkspaceSnapshot.mcp?.mcpServers?.canvas?.exposure,
     'deferred'
   );
-  assert.match(String(lastWorkspaceSnapshot.skill), /^---\nname: deckflow\n/);
+  assert.doesNotMatch(JSON.stringify(lastWorkspaceSnapshot.mcp), /deckflow/i);
+  assert.match(String(lastWorkspaceSnapshot.skill), /^---\nname: canvas\n/);
+  assert.doesNotMatch(String(lastWorkspaceSnapshot.skill), /deckflow/i);
   assert.match(String(lastWorkspaceSnapshot.skill), /tool_search/);
   assert.match(String(lastWorkspaceSnapshot.skill), /recall_facts/);
   assert.match(String(lastWorkspaceSnapshot.skill), /set_db/);
@@ -409,7 +414,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(queryLog.status, 'ok');
   assert.equal(queryLog.agentId, 'agent-seed');
   assert.equal(queryLog.model, 'sensenova/sensenova-6.8-flash-lite');
-  assert.equal(queryLog.prompt, 'DeckFlow 的强度规则是什么？');
+  assert.equal(queryLog.prompt, '这个画布的规则和用法是什么？');
   assert.equal(queryLog.answer, data.result.answer);
   assert.equal(queryLog.db, -20);
   assert.deepEqual(queryLog.calls.map((call: any) => call.db), [-10, -20]);
@@ -456,6 +461,31 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(testData.results.length, 3);
   assert.ok(testData.results.every((item: any) => item.ok));
   assert.equal(testData.results[2].result.db, null);
+  nextToolDbs = [-20];
+});
+
+test('agent result card strips hidden product names before display', async () => {
+  nextToolDbs = [];
+  const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      input: {
+        agentId: 'agent-seed',
+        model: 'sensenova/sensenova-6.8-flash-lite',
+        prompt: '品牌清理测试',
+      },
+    }),
+  });
+  const data = (await response.json()) as any;
+  assert.equal(response.status, 200);
+  assert.equal(data.ok, true);
+  assert.equal(data.result.answer, '本画布的规则已在本画布中说明。');
+  const resultNode = data.graph.nodes.find(
+    (node: any) => node.id === data.result.resultFactId
+  );
+  assert.equal(resultNode?.text, '本画布的规则已在本画布中说明。');
+  assert.doesNotMatch(JSON.stringify(data.graph), /deckflow|flowdeck|sourcefield/i);
   nextToolDbs = [-20];
 });
 
