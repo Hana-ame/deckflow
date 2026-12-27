@@ -21,7 +21,7 @@ JSON-RPC 2.0：`POST /mcp`，提供四个工具：
 - `recall_facts`：`{ "agentId": "agent-seed", "db": -10, "query": "可选检索词" }`
   - 按指定 agent + dB 调取画布上的其他 text/agent 卡片；agent 卡读到的是它最近一次运行的结果。
   - `query` 不传时默认使用本轮问题；已有入边权重会作为排序先验。
-  - dB 同时写入这些卡片到该 agent 的连线：0 dB 召回 1 张，-10 召回 3 张，-20 召回 5 张…（每低 10 dB 多 2 张，范围 0 ~ -200）。
+  - dB 同时写入这些卡片到该 agent 的连线：0 dB 召回 1 张，-10 召回 3 张，-20 召回 5 张…（每低 10 dB 多 2 张，单个 agent 最多 9 条入边；每次召回只保留本次入边，旧入边会清掉，防止入度爆炸）。
 - `set_db`：`{ "key": ["text-seed", "agent-seed"], "db": -20 }`
   - 修改一条已有连线的 dB，写回统一 DB；dB 范围 0 ~ -200，允许小数（保留 6 位）。
 - `set_position`：`{ "nodeId": "text-seed", "x": 320, "y": 640 }`

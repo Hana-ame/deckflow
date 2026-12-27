@@ -71,13 +71,13 @@ test('setNodePosition changes a node coordinate and validates input', () => {
   );
 });
 
-test('dB mapping: 0 strict, negative widens recall limit', () => {
+test('dB mapping: 0 strict, negative widens recall limit up to 9', () => {
   assert.equal(normalizeRecallDb(5), 0);
   assert.equal(normalizeRecallDb(-5), -10);
   assert.equal(normalizeRecallDb(-29), -30);
   assert.deepEqual(
-    [0, -10, -20, -30].map((value) => dbInfo(value).limit),
-    [1, 3, 5, 7]
+    [0, -10, -20, -30, -40, -160].map((value) => dbInfo(value).limit),
+    [1, 3, 5, 7, 9, 9]
   );
 });
 
@@ -124,6 +124,38 @@ test('recall_facts picks other text/agent cards and writes their edge dB', () =>
   assert.equal(atZero.limit, 1);
   assert.equal(atZero.facts.length, 1);
   assert.ok(atZero.graph.edges.every((edge) => edge.key[1] === 'agent-seed'));
+  assert.equal(atZero.graph.edges.length, 1);
+});
+
+test('recall caps incoming edges at 9 and replaces stale incoming edges', () => {
+  const graph = createInitialGraph();
+  for (let index = 0; index < 14; index += 1) {
+    graph.nodes.push({
+      id: `text-many-${index}`,
+      type: 'text',
+      x: index * 40,
+      y: 600,
+      text: `批量事实 ${index}`,
+      createdAt: 100 + index,
+    });
+  }
+  graph.nodes.find((node) => node.id === 'agent-seed')!.prompt = '批量事实';
+  const recalled = recallFacts(graph, { agentId: 'agent-seed', db: -160 });
+  assert.equal(recalled.facts.length, 9);
+  const incoming = recalled.graph.edges.filter((edge) => edge.key[1] === 'agent-seed');
+  assert.equal(incoming.length, 9);
+  assert.ok(incoming.every((edge) => edge.db === -160));
+  assert.equal(recalled.removedEdges, 1);
+
+  const narrowed = recallFacts(recalled.graph, {
+    agentId: 'agent-seed',
+    db: -10,
+    query: '批量事实 1',
+  });
+  const afterNarrow = narrowed.graph.edges.filter((edge) => edge.key[1] === 'agent-seed');
+  assert.equal(afterNarrow.length, 3);
+  assert.ok(afterNarrow.every((edge) => edge.db === -10));
+  assert.ok(narrowed.removedEdges >= 6);
 });
 
 test('agent-to-agent edges can have their dB changed later', () => {

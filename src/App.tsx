@@ -74,6 +74,37 @@ function AutoHeightTextarea({
   );
 }
 
+function AgentResult({ agentId, text }: { agentId: string; text: string }) {
+  const lines = hideHiddenBrand(text).split(/\r?\n/);
+  return (
+    <div
+      data-agent-result={agentId}
+      className="max-h-72 overflow-auto whitespace-pre-wrap border-t border-white/10 pt-2 text-xs leading-5 text-white/75"
+    >
+      {lines.map((raw, index) => {
+        const line = raw.replace(/\*\*/g, '').trimEnd();
+        if (!line.trim()) return <div key={index} className="h-1.5" />;
+        const heading = line.trim().match(/^#{1,6}\s+(.+)$/);
+        if (heading) {
+          return (
+            <div key={index} className="mt-1.5 font-medium text-white/90 first:mt-0">
+              {heading[1]}
+            </div>
+          );
+        }
+        if (/^\s*[-*]\s+/.test(line)) {
+          return (
+            <div key={index} className="pl-2">
+              · {line.replace(/^\s*[-*]\s+/, '')}
+            </div>
+          );
+        }
+        return <div key={index}>{line}</div>;
+      })}
+    </div>
+  );
+}
+
 export default function App() {
   const [graph, setGraph] = useState<FieldGraph>(() => createInitialGraph());
   const graphRef = useRef(graph);
@@ -488,12 +519,7 @@ export default function App() {
                 </button>
               </div>
               {node.result ? (
-                <div
-                  data-agent-result={node.id}
-                  className="whitespace-pre-wrap border-t border-white/10 pt-2 text-xs leading-5 text-white/75"
-                >
-                  {hideHiddenBrand(node.result)}
-                </div>
+                <AgentResult agentId={node.id} text={node.result} />
               ) : null}
             </div>
           </div>

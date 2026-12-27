@@ -77,7 +77,7 @@ const MCP_TOOLS = [
   {
     name: 'recall_facts',
     description:
-      '按指定 agent + dB 调取画布上的其他 text/agent 卡（agent 卡读到的是它最近一次运行的结果），并把这些卡到该 agent 的连线 dB 写成该值；0 dB 召回 1 张，-10 召回 3 张，-20 召回 5 张…（范围 0 ~ -200）。',
+      '按指定 agent + dB 调取画布上的其他 text/agent 卡（agent 卡读到的是它最近一次运行的结果），并把这些卡到该 agent 的连线 dB 写成该值；0 dB 召回 1 张，-10 召回 3 张，-20 召回 5 张…（每低 10 dB 多 2 张，单个 agent 最多 9 条入边；每次召回只保留本次入边，旧入边自动清掉）。',
     inputSchema: {
       type: 'object',
       properties: {

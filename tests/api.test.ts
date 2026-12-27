@@ -279,7 +279,7 @@ test('MCP recall_facts uses agent + dB to recall other text/agent cards', async 
 
 test('MCP set_db modifies an existing [src, dst] edge and persists it', async () => {
   const graph = await getGraph();
-  const target = graph.edges.find((edge: any) => edge.key[0] === 'text-seed');
+  const target = graph.edges[0];
   assert.ok(target);
   const key = [...target.key];
 

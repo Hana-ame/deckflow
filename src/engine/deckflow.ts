@@ -58,8 +58,12 @@ export interface RecallResult {
   limit: number;
   addedEdges: number;
   updatedEdges: number;
+  removedEdges: number;
   graph: FieldGraph;
 }
+
+/** Hard cap so one agent cannot accumulate an exploded fan-in. */
+export const MAX_RECALL_LIMIT = 9;
 
 let idCounter = 0;
 export function makeId(prefix: string): string {
@@ -97,7 +101,7 @@ export function normalizeEdgeDb(value: unknown): number {
 export function dbInfo(dbInput: unknown): DbInfo {
   const db = normalizeRecallDb(dbInput);
   const k = Math.max(0, Math.floor(-db / 10));
-  return { db, k, limit: 1 + 2 * k };
+  return { db, k, limit: Math.min(1 + 2 * k, MAX_RECALL_LIMIT) };
 }
 
 export function cloneGraph(graph: FieldGraph): FieldGraph {
@@ -180,7 +184,7 @@ export function createInitialGraph(): FieldGraph {
         type: 'text',
         x: 50,
         y: 340,
-        text: 'dB 只在连线上：0 dB 召回 1 张，每低 10 dB 多 2 张（0 ~ -200 dB）；文本卡到 Agent 的入边目标线性权重和 Σ10^(dB/10)=1（总 0 dB）。',
+        text: 'dB 只在连线上：0 dB 召回 1 张，每低 10 dB 多 2 张，单 Agent 最多 9 条入边，每次召回只保留本次入边；文本卡到 Agent 的入边目标线性权重和 Σ10^(dB/10)=1（总 0 dB）。',
         createdAt: now + 5,
       },
       {
@@ -397,6 +401,13 @@ export function recallFacts(
       ? args.query
       : agent.prompt ?? '';
   const facts = rankFacts(graph, agent.id, query, info.limit);
+  const factIds = new Set(facts.map((fact) => fact.id));
+  // Keep only this recall's incoming edges; stale edges from older recalls are removed.
+  const beforeEdges = graph.edges.length;
+  graph.edges = graph.edges.filter(
+    (edge) => edge.key[1] !== agent.id || factIds.has(edge.key[0])
+  );
+  const removedEdges = beforeEdges - graph.edges.length;
   let addedEdges = 0;
   let updatedEdges = 0;
   for (const fact of facts) {
@@ -421,6 +432,7 @@ export function recallFacts(
     limit: info.limit,
     addedEdges,
     updatedEdges,
+    removedEdges,
     graph,
   };
 }
