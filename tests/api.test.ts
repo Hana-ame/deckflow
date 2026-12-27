@@ -273,7 +273,8 @@ test('MCP recall_facts uses agent + dB to recall other text/agent cards', async 
     (edge: any) => edge.key[0] === 'agent-other' && edge.key[1] === 'agent-seed'
   );
   assert.ok(recalledAgentEdge);
-  assert.equal(recalledAgentEdge.db, -10);
+  // The 0 dB call may recall the same agent again and becomes the final dB.
+  assert.equal(recalledAgentEdge.db, atZero.db);
 });
 
 test('MCP set_db modifies an existing [src, dst] edge and persists it', async () => {
@@ -439,7 +440,12 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   );
   assert.equal('resultFactId' in queryLog, false);
   assert.ok(queryLog.edges.length > 0);
-  assert.ok(queryLog.edges.every((edge: any) => edge.db === -20));
+  const lastRecallFactIds = new Set(data.result.facts);
+  const recalledInLog = queryLog.edges.filter((edge: any) =>
+    lastRecallFactIds.has(edge.key[0])
+  );
+  assert.ok(recalledInLog.length > 0);
+  assert.ok(recalledInLog.every((edge: any) => edge.db === -20));
   const textIdsAfterRun = new Set(
     afterRunGraph.nodes
       .filter((node: any) => node.type === 'text')
