@@ -298,10 +298,32 @@ export function rankFacts(
   const queryTokens = tokenize(query);
   const loweredQuery = query.trim().toLowerCase();
   const candidates = graph.nodes.filter((node) => node.id !== agentId);
-  const priorWeights = new Map<string, number>();
+  const nodeType = new Map(graph.nodes.map((node) => [node.id, node.type]));
+  const rawPriorByType = new Map<FieldNodeType, Map<string, number>>();
   for (const edge of graph.edges) {
-    if (edge.key[1] === agentId) {
-      priorWeights.set(edge.key[0], 10 ** (edge.db / 10));
+    if (edge.key[1] !== agentId) continue;
+    const sourceType = nodeType.get(edge.key[0]);
+    if (!sourceType) continue;
+    let weights = rawPriorByType.get(sourceType);
+    if (!weights) {
+      weights = new Map();
+      rawPriorByType.set(sourceType, weights);
+    }
+    weights.set(edge.key[0], 10 ** (edge.db / 10));
+  }
+  // recall_facts writes the query dB onto every selected edge, so the raw
+  // incoming weights are not guaranteed to sum to 1 while a query runs.
+  // Normalize each multi-neighbor source type's relative weights before scoring
+  // so equal neighbors keep their full 1/9 prior share even right after a -40 dB recall.
+  const priorWeights = new Map<string, number>();
+  for (const weights of rawPriorByType.values()) {
+    const total = [...weights.values()].reduce((sum, weight) => sum + weight, 0);
+    if (!(total > 0)) continue;
+    // Normalize multi-neighbor groups so a -40 dB recall does not collapse
+    // all neighbors' shared prior. Keep a lone edge at its raw dB so one weak
+    // stale edge can still be replaced by a strong lexical match.
+    for (const [id, weight] of weights) {
+      priorWeights.set(id, weights.size > 1 ? weight / total : weight);
     }
   }
 

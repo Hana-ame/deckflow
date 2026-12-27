@@ -205,6 +205,47 @@ test('recall_facts keeps all 9 normalized agent neighbors when a long text match
   assert.ok(recalled.facts.every((fact) => fact.id.startsWith('agent-prior-')));
 });
 
+test('recall_facts keeps all 9 agent neighbors after unnormalized -40 dB recall and many text hits', () => {
+  const graph = createInitialGraph();
+  const target = graph.nodes.find((node) => node.id === 'agent-seed')!;
+  graph.nodes = [target];
+  graph.edges = [];
+  for (let index = 0; index < 9; index += 1) {
+    const id = `agent-prior-${index}`;
+    graph.nodes.push({
+      id,
+      type: 'agent',
+      x: index * 40,
+      y: 520,
+      model: 'pi-runner/local',
+      prompt: '无关配置',
+      result: index === 0 ? '杂项入口' : `无关内容 ${index}`,
+      createdAt: 100 + index,
+    });
+    // recall_facts writes the query dB (-40) to every selected edge.
+    graph.edges.push({ key: edgeKey(id, 'agent-seed'), db: -40 });
+  }
+  for (let index = 0; index < 12; index += 1) {
+    graph.nodes.push({
+      id: `text-long-hit-${index}`,
+      type: 'text',
+      x: 50 + index * 20,
+      y: 700,
+      text: `alpha beta gamma delta text-${index}`,
+      createdAt: 900 + index,
+    });
+  }
+
+  const recalled = recallFacts(graph, {
+    agentId: 'agent-seed',
+    db: -40,
+    query: 'alpha beta gamma delta epsilon 杂项',
+  });
+  assert.equal(recalled.facts.length, 9);
+  assert.ok(recalled.facts.every((fact) => fact.type === 'agent'));
+  assert.ok(recalled.facts.every((fact) => fact.id.startsWith('agent-prior-')));
+});
+
 test('recall caps incoming edges at 9 and replaces stale incoming edges', () => {
   const graph = createInitialGraph();
   for (let index = 0; index < 14; index += 1) {
