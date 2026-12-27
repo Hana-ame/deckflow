@@ -18,6 +18,7 @@ interface NodeRow {
   x: number;
   y: number;
   text: string | null;
+  result: string | null;
   model: string | null;
   prompt: string | null;
   created_at: number;
@@ -65,6 +66,7 @@ export class DeckFlowDb {
         x REAL NOT NULL,
         y REAL NOT NULL,
         text TEXT,
+        result TEXT,
         model TEXT,
         prompt TEXT,
         created_at INTEGER NOT NULL
@@ -76,12 +78,19 @@ export class DeckFlowDb {
         PRIMARY KEY (from_node, to_node)
       );
     `);
+    // Keep existing local canvases usable after adding agent.result.
+    const columns = this.db.prepare('PRAGMA table_info(nodes)').all() as Array<{
+      name: string;
+    }>;
+    if (!columns.some((column) => column.name === 'result')) {
+      this.db.exec('ALTER TABLE nodes ADD COLUMN result TEXT');
+    }
   }
 
   readGraph(): FieldGraph {
     const nodeRows = this.db
       .prepare(
-        `SELECT id, type, x, y, text, model, prompt, created_at
+        `SELECT id, type, x, y, text, result, model, prompt, created_at
          FROM nodes ORDER BY rowid ASC`
       )
       .all() as unknown as NodeRow[];
@@ -98,6 +107,7 @@ export class DeckFlowDb {
       x: Number(row.x),
       y: Number(row.y),
       ...(row.text !== null ? { text: row.text } : {}),
+      ...(row.result !== null ? { result: row.result } : {}),
       ...(row.model !== null ? { model: row.model } : {}),
       ...(row.prompt !== null ? { prompt: row.prompt } : {}),
       createdAt: Number(row.created_at),
@@ -120,8 +130,8 @@ export class DeckFlowDb {
 
       const insertNode = this.db.prepare(
         `INSERT INTO nodes
-          (id, type, x, y, text, model, prompt, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          (id, type, x, y, text, result, model, prompt, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const node of graph.nodes) {
         insertNode.run(
@@ -130,6 +140,7 @@ export class DeckFlowDb {
           node.x,
           node.y,
           node.text ?? null,
+          node.result ?? null,
           node.model ?? null,
           node.prompt ?? null,
           node.createdAt

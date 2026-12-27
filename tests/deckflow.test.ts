@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  appendAgentResultFact,
   createInitialGraph,
   dbInfo,
   edgeKey,
   normalizeRecallDb,
   recallFacts,
   resolveRootAgent,
+  setAgentResult,
   setEdgeDb,
   setNodePosition,
 } from '../src/engine/deckflow.ts';
@@ -90,7 +90,8 @@ test('recall_facts picks other text/agent cards and writes their edge dB', () =>
     x: 520,
     y: 520,
     model: 'pi-runner/local',
-    prompt: '强度规则 另一个agent 事实召回',
+    prompt: '无关配置',
+    result: '强度规则 另一个agent 事实召回',
     createdAt: 2,
   };
   const extraText: FieldNode = {
@@ -108,6 +109,10 @@ test('recall_facts picks other text/agent cards and writes their edge dB', () =>
   assert.equal(atMinus10.facts.length, 3);
   assert.ok(atMinus10.facts.some((fact) => fact.type === 'text'));
   assert.ok(atMinus10.facts.some((fact) => fact.type === 'agent' && fact.id === 'agent-other'));
+  assert.equal(
+    atMinus10.facts.find((fact) => fact.id === 'agent-other')?.text,
+    '强度规则 另一个agent 事实召回'
+  );
   assert.ok(atMinus10.facts.every((fact) => fact.id !== 'agent-seed'));
   const agentEdge = atMinus10.graph.edges.find(
     (edge) => edge.key[0] === 'agent-other' && edge.key[1] === 'agent-seed'
@@ -131,7 +136,8 @@ test('agent-to-agent edges can have their dB changed later', () => {
     x: 520,
     y: 520,
     model: 'pi-runner/local',
-    prompt: '测试中继 agent 卡片 唯一暗号',
+    prompt: '无关配置',
+    result: '测试中继 agent 卡片 唯一暗号',
     createdAt: 2,
   });
   const recalled = recallFacts(graph, { agentId: 'agent-seed', db: 0 });
@@ -141,18 +147,34 @@ test('agent-to-agent edges can have their dB changed later', () => {
   assert.equal(changed.edge.db, -30);
 });
 
-test('appendAgentResultFact adds a standalone text fact below the producing agent', () => {
+test('setAgentResult stores the latest answer on the agent card and others read it like text', () => {
   const graph = createInitialGraph();
-  const appended = appendAgentResultFact(graph, {
+  const updated = setAgentResult(graph, {
     agentId: 'agent-seed',
-    text: 'agent 的结论：事实结果也是一条事实框',
+    text: 'agent 的结论：结果占据 agent 卡本身',
   });
-  assert.equal(appended.node.type, 'text');
-  assert.equal('origin' in appended.node, false);
-  assert.equal('db' in appended.node, false);
-  assert.ok(appended.node.y > appended.graph.nodes.find((node) => node.id === 'agent-seed')!.y + 180);
-  assert.equal(appended.graph.nodes.length, graph.nodes.length + 1);
-  assert.equal(appended.graph.edges.length, 1);
+  assert.equal(updated.node.type, 'agent');
+  assert.equal(updated.node.result, 'agent 的结论：结果占据 agent 卡本身');
+  assert.equal(updated.graph.nodes.length, graph.nodes.length);
+  assert.equal(updated.graph.edges.length, graph.edges.length);
+
+  const reader: FieldNode = {
+    id: 'agent-reader',
+    type: 'agent',
+    x: 520,
+    y: 520,
+    model: 'pi-runner/local',
+    prompt: '读取结果',
+    createdAt: 3,
+  };
+  updated.graph.nodes.push(reader);
+  const recalled = recallFacts(updated.graph, {
+    agentId: 'agent-reader',
+    db: 0,
+    query: '结论 结果占据 agent 卡本身',
+  });
+  assert.equal(recalled.facts[0].id, 'agent-seed');
+  assert.equal(recalled.facts[0].text, 'agent 的结论：结果占据 agent 卡本身');
 });
 
 test('root agent: explicit id root first, otherwise topmost rootless agent', () => {
@@ -173,15 +195,16 @@ test('root agent: explicit id root first, otherwise topmost rootless agent', () 
       id: 'agent-lower',
       type: 'agent',
       x: 0,
-      y: 100,
+      y: 200,
       model: 'pi-runner/local',
       prompt: 'lower',
       createdAt: 4,
     }
   );
-  graph.edges.push({ key: ['agent-seed', 'agent-child'], db: -10 });
-  // agent-child has an incoming agent edge, so the topmost rootless agent is agent-lower.
-  assert.equal(resolveRootAgent(graph)?.id, 'agent-lower');
+  // Edge direction is [recalled source, caller agent]: agent-seed recalls
+  // agent-child, so agent-child is the recalled child and agent-seed remains root.
+  graph.edges.push({ key: ['agent-child', 'agent-seed'], db: -10 });
+  assert.equal(resolveRootAgent(graph)?.id, 'agent-seed');
 
   graph.nodes.push({
     id: 'root',

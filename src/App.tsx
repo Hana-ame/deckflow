@@ -18,7 +18,6 @@ const AGENT_PORT_Y = 108;
 interface AgentRunResult {
   db: number;
   answer?: string;
-  resultFactId?: string;
 }
 
 function nodeWidth(node: FieldNode): number {
@@ -488,6 +487,14 @@ export default function App() {
                   {isRunning ? '执行中' : '执行'}
                 </button>
               </div>
+              {node.result ? (
+                <div
+                  data-agent-result={node.id}
+                  className="whitespace-pre-wrap border-t border-white/10 pt-2 text-xs leading-5 text-white/75"
+                >
+                  {hideHiddenBrand(node.result)}
+                </div>
+              ) : null}
             </div>
           </div>
         );

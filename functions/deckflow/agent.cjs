@@ -86,7 +86,7 @@ async function requestJson(url, options = {}, timeoutMs = 30000) {
 const SKILL_NAME = 'canvas';
 const SKILL_SOURCE_DIR = path.resolve(__dirname, '../../skills', SKILL_NAME);
 
-function prepareWorkspace({ nodeId, baseUrl, isolated }) {
+function prepareWorkspace({ nodeId, agentId, baseUrl, isolated }) {
   const root = isolated
     ? path.join(os.tmpdir(), 'deckflow-agent-test')
     : process.env.DECKFLOW_AGENT_WORKSPACE_ROOT ||
@@ -94,7 +94,10 @@ function prepareWorkspace({ nodeId, baseUrl, isolated }) {
   const workspaceDir = path.join(root, nodeId);
   const piDir = path.join(workspaceDir, '.pi');
   const skillDir = path.join(piDir, 'skills', SKILL_NAME);
-  const mcpUrl = `${String(baseUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '')}/mcp`;
+  const baseMcpUrl = `${String(baseUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '')}/mcp`;
+  const mcpUrl = agentId
+    ? `${baseMcpUrl}?agentId=${encodeURIComponent(agentId)}`
+    : baseMcpUrl;
   fs.mkdirSync(path.dirname(skillDir), { recursive: true });
   fs.cpSync(SKILL_SOURCE_DIR, skillDir, {
     recursive: true,
@@ -103,20 +106,36 @@ function prepareWorkspace({ nodeId, baseUrl, isolated }) {
 
   // MCP lives with the skill, not in the agent prompt or defaultTools. It is
   // mounted with exposure=deferred so tools are only loaded when the skill is used.
-  const mcpTemplate = fs.readFileSync(path.join(SKILL_SOURCE_DIR, 'mcp.json'), 'utf8');
-  const mcpConfig = mcpTemplate.replaceAll('${DECKFLOW_MCP_URL}', mcpUrl);
-  JSON.parse(mcpConfig);
-  fs.writeFileSync(path.join(piDir, 'mcp.json'), mcpConfig, 'utf8');
+  const mcpTemplate = JSON.parse(
+    fs.readFileSync(path.join(SKILL_SOURCE_DIR, 'mcp.json'), 'utf8')
+  );
+  if (mcpTemplate && typeof mcpTemplate === 'object' && mcpTemplate.mcpServers) {
+    for (const server of Object.values(mcpTemplate.mcpServers)) {
+      if (
+        server &&
+        typeof server === 'object' &&
+        typeof server.url === 'string' &&
+        server.url.includes('${DECKFLOW_MCP_URL}')
+      ) {
+        server.url = server.url.replaceAll('${DECKFLOW_MCP_URL}', mcpUrl);
+      }
+    }
+  }
+  fs.writeFileSync(
+    path.join(piDir, 'mcp.json'),
+    JSON.stringify(mcpTemplate, null, 2),
+    'utf8'
+  );
   return workspaceDir;
 }
 
-async function runThroughPiRunner({ modelSpec, message, baseUrl, isolated }) {
+async function runThroughPiRunner({ modelSpec, agentId, message, baseUrl, isolated }) {
   const runnerUrl = resolvePiRunnerUrl();
   const timeout = resolveTimeoutMs();
   const nodeId = `run-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
   const sessionUrl = `${runnerUrl}/pi/admin/sessions/${ROOM}/${nodeId}`;
   const headers = piRunnerHeaders();
-  const workspaceDir = prepareWorkspace({ nodeId, baseUrl, isolated });
+  const workspaceDir = prepareWorkspace({ nodeId, agentId, baseUrl, isolated });
 
   try {
     const body = {
@@ -143,7 +162,15 @@ async function runThroughPiRunner({ modelSpec, message, baseUrl, isolated }) {
     while (Date.now() < deadline) {
       await sleep(150);
       const state = await requestJson(`${sessionUrl}/state`, { headers }, 15000);
-      if (!state || state.ok === false) continue;
+      if (!state) throw new Error('pi-runner returned an empty state');
+      if (state.ok === false) {
+        throw new Error(String(state.error || 'pi-runner state failed'));
+      }
+      if (state.status === 'error') {
+        throw new Error(
+          `pi-runner failed${state.error ? `: ${String(state.error).slice(0, 300)}` : ''}`
+        );
+      }
       if (state.status === 'idle' && Number(state.turnCount) >= 1) {
         const answer = String(state.outputText || '').trim();
         if (!answer) {
@@ -163,9 +190,7 @@ async function runThroughPiRunner({ modelSpec, message, baseUrl, isolated }) {
       { method: 'POST', headers, body: JSON.stringify({ clearHistory: true }) },
       10000
     ).catch(() => {});
-    if (!isolated) {
-      fs.rmSync(workspaceDir, { recursive: true, force: true });
-    }
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
   }
 }
 
@@ -185,6 +210,7 @@ async function main(input, ctx) {
 
   const run = await runThroughPiRunner({
     modelSpec,
+    agentId,
     message,
     baseUrl: ctx && ctx.baseUrl,
     isolated: Boolean(ctx && ctx.isolated),

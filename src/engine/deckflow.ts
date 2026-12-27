@@ -12,6 +12,8 @@ export interface FieldNode {
   y: number;
   /** Text content (text nodes only) */
   text?: string;
+  /** Latest single-round answer (agent nodes only); other agents read this like a text card. */
+  result?: string;
   /** pi-runner method/model (agent nodes only) */
   model?: string;
   /** Single-round prompt (agent nodes only) */
@@ -99,13 +101,19 @@ export function dbInfo(dbInput: unknown): DbInfo {
 }
 
 export function cloneGraph(graph: FieldGraph): FieldGraph {
+  const edgeMap = new Map<string, FieldEdge>();
+  for (const edge of graph.edges) {
+    const from = edge.key[0];
+    const to = edge.key[1];
+    edgeMap.set(`${from}\u0000${to}`, {
+      key: edgeKey(from, to),
+      db: normalizeEdgeDb(edge.db),
+    });
+  }
   return {
     version: 1,
     nodes: graph.nodes.map((node) => ({ ...node })),
-    edges: graph.edges.map((edge) => ({
-      key: edgeKey(edge.key[0], edge.key[1]),
-      db: normalizeEdgeDb(edge.db),
-    })),
+    edges: [...edgeMap.values()],
   };
 }
 
@@ -131,7 +139,7 @@ export function createInitialGraph(): FieldGraph {
         type: 'text',
         x: 50,
         y: 40,
-        text: '卡片只有两种：文本卡只存文字；Agent 卡保存模型、Prompt 和执行按钮。',
+        text: '卡片只有两种：文本卡只存文字；Agent 卡保存模型、Prompt、执行按钮和最近一次结果。',
         createdAt: now,
       },
       {
@@ -156,7 +164,7 @@ export function createInitialGraph(): FieldGraph {
         type: 'text',
         x: 50,
         y: 190,
-        text: 'Agent 单轮执行，默认模型 sensenova/sensenova-6.8-flash-lite；基础工具 read/bash/edit/write 保留，其他工具按 skill 按需加载；答案追加为新的文本卡。',
+        text: 'Agent 单轮执行，默认模型 sensenova/sensenova-6.8-flash-lite；基础工具 read/bash/edit/write 保留，其他工具按 skill 按需加载；答案写回本 Agent 卡的结果区，其他 Agent 召回这张卡时读到的就是这次结果。',
         createdAt: now + 3,
       },
       {
@@ -203,7 +211,9 @@ export function createInitialGraph(): FieldGraph {
 
 /**
  * Root agent for external questions: explicit id "root" first, otherwise the
- * topmost (then leftmost) agent that has no incoming agent -> agent edge.
+ * topmost (then leftmost) agent with no outgoing edge to another agent.
+ * Edges are [recalled source -> caller agent], so a top-level caller never
+ * appears as the source of an agent -> agent edge.
  */
 export function resolveRootAgent(graph: FieldGraph): FieldNode | null {
   const agents = graph.nodes.filter((node) => node.type === 'agent');
@@ -211,12 +221,12 @@ export function resolveRootAgent(graph: FieldGraph): FieldNode | null {
   const explicit = agents.find((node) => node.id === 'root');
   if (explicit) return explicit;
   const agentIds = new Set(agents.map((node) => node.id));
-  const hasAgentParent = new Set(
+  const hasOutgoingAgentEdge = new Set(
     graph.edges
       .filter((edge) => agentIds.has(edge.key[0]) && agentIds.has(edge.key[1]))
-      .map((edge) => edge.key[1])
+      .map((edge) => edge.key[0])
   );
-  const roots = agents.filter((node) => !hasAgentParent.has(node.id));
+  const roots = agents.filter((node) => !hasOutgoingAgentEdge.has(node.id));
   const pool = roots.length ? roots : agents;
   return [...pool].sort(
     (a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id)
@@ -264,7 +274,8 @@ export function tokenize(input: string): string[] {
 
 function cardText(node: FieldNode): string {
   if (node.type === 'text') return node.text ?? '';
-  return node.prompt || node.model || '';
+  // An agent card is read by other agents as the result of its latest run.
+  return node.result ?? '';
 }
 
 /** Rank every other text/agent card for the target agent. */
@@ -277,35 +288,49 @@ export function rankFacts(
   const queryTokens = tokenize(query);
   const loweredQuery = query.trim().toLowerCase();
   const candidates = graph.nodes.filter((node) => node.id !== agentId);
+  const priorWeights = new Map<string, number>();
+  for (const edge of graph.edges) {
+    if (edge.key[1] === agentId) {
+      priorWeights.set(edge.key[0], 10 ** (edge.db / 10));
+    }
+  }
 
   const scored = candidates.map((node, index) => {
     const text = cardText(node);
-    const haystack = `${node.text ?? ''} ${node.prompt ?? ''} ${node.model ?? ''}`;
+    const haystack = text;
     const haystackTokens = new Set(tokenize(haystack));
-    let score = 0;
+    let lexicalScore = 0;
     for (const token of queryTokens) {
-      if (haystackTokens.has(token)) score += token.length >= 2 ? 2 : 1;
+      if (haystackTokens.has(token)) lexicalScore += token.length >= 2 ? 2 : 1;
     }
     if (loweredQuery.length >= 2 && haystack.toLowerCase().includes(loweredQuery)) {
-      score += 8;
+      lexicalScore += 8;
     }
+    const weight = priorWeights.get(node.id) ?? 0;
+    const score = lexicalScore * (1 + weight);
     return {
       id: node.id,
       type: node.type,
       text,
       score,
+      weight,
       order: index,
     };
   });
 
   return scored
-    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.weight - a.weight ||
+        a.order - b.order
+    )
     .slice(0, Math.max(1, limit))
     .map(({ id, type, text, score }) => ({
       id,
       type,
       text,
-      score: Number(score.toFixed(2)),
+      score: Number(score.toFixed(4)),
     }));
 }
 
@@ -355,7 +380,7 @@ function pushEdge(
 
 export function recallFacts(
   input: FieldGraph,
-  args: { agentId: string; db?: number }
+  args: { agentId: string; db?: number; query?: string }
 ): RecallResult {
   const db = normalizeRecallDb(args.db);
   const info = dbInfo(db);
@@ -367,7 +392,11 @@ export function recallFacts(
     throw new Error(`Agent not found: ${args.agentId}`);
   }
 
-  const facts = rankFacts(graph, agent.id, agent.prompt ?? '', info.limit);
+  const query =
+    typeof args.query === 'string' && args.query.trim()
+      ? args.query
+      : agent.prompt ?? '';
+  const facts = rankFacts(graph, agent.id, query, info.limit);
   let addedEdges = 0;
   let updatedEdges = 0;
   for (const fact of facts) {
@@ -461,32 +490,22 @@ export function setEdgeDb(
   };
 }
 
-/**
- * Agent output is a new text box: append the answer as a plain text node
- * (no special type/origin, no edge yet) placed below the producing agent.
- */
-export function appendAgentResultFact(
+/** Store the latest run answer on the producing agent card itself. */
+export function setAgentResult(
   input: FieldGraph,
   args: { agentId: string; text: string }
-): { graph: FieldGraph; node: FieldNode } {
+): { graph: FieldGraph; node: FieldNode; previous: string | null } {
   const graph = cloneGraph(input);
-  const agent = graph.nodes.find((node) => node.id === args.agentId);
-  const text = String(args.text ?? '').trim() || '（空结果）';
-  const pos = findFreePosition(
-    graph,
-    agent?.x ?? 610,
-    (agent?.y ?? 120) + 260
+  const agent = graph.nodes.find(
+    (node) => node.id === args.agentId && node.type === 'agent'
   );
-  const node: FieldNode = {
-    id: makeId('text-result'),
-    type: 'text',
-    x: pos.x,
-    y: pos.y,
-    text,
-    createdAt: Date.now(),
-  };
-  graph.nodes.push(node);
-  return { graph, node };
+  if (!agent) {
+    throw new Error(`Agent not found: ${args.agentId}`);
+  }
+  const text = String(args.text ?? '').trim() || '（空结果）';
+  const previous = agent.result ?? null;
+  agent.result = text;
+  return { graph, node: agent, previous };
 }
 
 export function addManualNode(

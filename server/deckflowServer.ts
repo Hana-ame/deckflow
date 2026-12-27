@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
-  appendAgentResultFact,
   cloneGraph,
   graphStats,
   hideHiddenBrand,
@@ -13,6 +12,7 @@ import {
   normalizeEdgeDb,
   recallFacts,
   resolveRootAgent,
+  setAgentResult,
   setEdgeDb,
   setNodePosition,
 } from '../src/engine/deckflow.ts';
@@ -44,7 +44,7 @@ interface AgentRecallCall {
 
 interface AgentRunEvent {
   at: string;
-  tool: 'recall_facts' | 'set_db' | 'set_position';
+  tool: 'recall_facts' | 'set_db' | 'set_position' | 'ask_root_agent';
   arguments: Record<string, unknown>;
   returned?: number;
   factIds?: string[];
@@ -54,6 +54,8 @@ interface AgentRunEvent {
 
 interface AgentRunState {
   startedAt: string;
+  query: string;
+  depth: number;
   db: number | null;
   factIds: Set<string>;
   calls: AgentRecallCall[];
@@ -75,14 +77,18 @@ const MCP_TOOLS = [
   {
     name: 'recall_facts',
     description:
-      '按指定 agent + dB 调取画布上的其他 text/agent 卡，并把这些卡到该 agent 的连线 dB 写成该值；0 dB 召回 1 张，-10 召回 3 张，-20 召回 5 张…（范围 0 ~ -200）。',
+      '按指定 agent + dB 调取画布上的其他 text/agent 卡（agent 卡读到的是它最近一次运行的结果），并把这些卡到该 agent 的连线 dB 写成该值；0 dB 召回 1 张，-10 召回 3 张，-20 召回 5 张…（范围 0 ~ -200）。',
     inputSchema: {
       type: 'object',
       properties: {
         agentId: { type: 'string', description: '目标 agent 节点 id' },
         db: {
           type: 'number',
-          description: '调阅强度 dB：0、-10、-20、-30…',
+          description: '调阅强度 dB：0 或 -10 的整数倍',
+        },
+        query: {
+          type: 'string',
+          description: '可选检索词；默认使用本轮问题',
         },
       },
       required: ['agentId', 'db'],
@@ -91,7 +97,7 @@ const MCP_TOOLS = [
   {
     name: 'set_db',
     description:
-      '修改画布上一条已有连线的 dB（写回统一 DB）；key 是二元数组 [src, dst]。dB 可反复修改，范围 0 ~ -200，自动按 10 对齐。',
+      '修改画布上一条已有连线的 dB（写回统一 DB）；key 是二元数组 [src, dst]。dB 可反复修改，范围 0 ~ -200，允许小数（保留 6 位）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -102,7 +108,7 @@ const MCP_TOOLS = [
           maxItems: 2,
           description: '连线 key = [src, dst]（两个节点 id 的二元数组）',
         },
-        db: { type: 'number', description: '新的 dB 值：0、-10、-20、-30…' },
+        db: { type: 'number', description: '新的 dB 值：0 ~ -200，允许小数' },
       },
       required: ['key', 'db'],
     },
@@ -124,7 +130,7 @@ const MCP_TOOLS = [
   {
     name: 'ask_root_agent',
     description:
-      '向画布的 root agent 提一个问题：root 优先取 id=root 的 agent，否则取最靠上且没有 agent 入边的 agent。把 root.prompt（system prompt）放最前、用户问题放最后统一拼接后执行一轮，返回答案与查询日志 id；等价于 HTTP POST /api/ask。',
+      '向画布的 root agent 提一个问题：root 优先取 id=root 的 agent，否则取最靠上且没有出边指向其他 agent 的 agent（边方向 [被召回源, 调用者 agent]）。把 root.prompt（system prompt）放最前、用户问题放最后统一拼接后执行一轮，返回答案与查询日志 id；等价于 HTTP POST /api/ask。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -148,7 +154,6 @@ interface QueryLogRecord {
   db: number | null;
   calls: AgentRecallCall[];
   trajectory: AgentRunEvent[];
-  resultFactId: string | null;
   edges: Array<{ key: [string, string]; db: number }>;
   textEdgeCount: number;
   /** Linear weight sum of all text -> agent edges: Σ 10^(db/10). Target = 1. */
@@ -188,7 +193,7 @@ function textIncomingWeightMetrics(
   };
 }
 
-function appendQueryLog(logPath: string, record: QueryLogRecord) {
+function appendJsonLine(logPath: string, record: unknown) {
   fs.mkdirSync(path.dirname(logPath), { recursive: true });
   fs.appendFileSync(logPath, `${JSON.stringify(record)}\n`, 'utf8');
 }
@@ -202,7 +207,9 @@ function readQueryLogs(
   const logs: QueryLogRecord[] = [];
   for (const line of lines) {
     try {
-      const record = JSON.parse(line) as QueryLogRecord;
+      const record = JSON.parse(line) as QueryLogRecord & { kind?: string };
+      if (record.kind === 'apply_db') continue;
+      if (!record.id) continue;
       if (options.agentId && record.agentId !== options.agentId) continue;
       logs.push(record);
     } catch {
@@ -217,7 +224,8 @@ function findQueryLog(logPath: string, id: string): QueryLogRecord | null {
   const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     try {
-      const record = JSON.parse(lines[index]) as QueryLogRecord;
+      const record = JSON.parse(lines[index]) as QueryLogRecord & { kind?: string };
+      if (record.kind === 'apply_db') continue;
       if (record.id === id) return record;
     } catch {
       // Ignore malformed lines.
@@ -237,7 +245,9 @@ function collectQueryLogTextFacts(
     facts.set(id, {
       type: node?.type ?? type ?? '',
       text: node
-        ? node.text ?? (node.type === 'agent' ? node.prompt ?? '' : '')
+        ? node.type === 'agent'
+          ? node.result ?? ''
+          : node.text ?? ''
         : text ?? '',
     });
   };
@@ -269,17 +279,67 @@ function detectReferencedTextIds(log: QueryLogRecord, graph: FieldGraph): string
     const pathLine = lines.find((line) => /^notes\//i.test(line) || /\.md$/i.test(line)) ?? '';
     const basename = pathLine.replace(/^notes\//i, '').replace(/\.md$/i, '');
     const title = lines.filter((line) => line !== pathLine).join(' ').trim();
-    const candidates = [pathLine, basename];
+    const candidates: string[] = [];
+    if (pathLine) {
+      candidates.push(pathLine);
+      // Short basenames like notes/a.md would otherwise match almost any answer.
+      if (basename.length >= 4) candidates.push(basename);
+    } else if (lines[0] && lines[0].length >= 4) {
+      candidates.push(lines[0]);
+      if (text.trim().length >= 8) candidates.push(text.trim());
+    }
     if (title.length >= 4) candidates.push(title);
-    if (!pathLine && text.trim().length >= 8) candidates.push(text.trim());
     if (candidates.some(matches)) referenced.push(id);
   }
   return [...new Set(referenced)];
 }
 
+function isLocalOrigin(origin: string): boolean {
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    return ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function resolveFunctionPath(folderInput: unknown, nameInput: unknown): string | null {
+  const folder = String(folderInput ?? '');
+  const name = String(nameInput ?? '');
+  if (!/^[A-Za-z0-9_-]+$/.test(folder) || !/^[A-Za-z0-9_-]+$/.test(name)) {
+    return null;
+  }
+  const fnDir = path.resolve(process.cwd(), 'functions', folder);
+  const fnPath = path.resolve(fnDir, `${name}.cjs`);
+  if (!fnPath.startsWith(fnDir + path.sep) || !fs.existsSync(fnPath)) return null;
+  return fnPath;
+}
+
+interface ApplyDbAuditRecord {
+  kind: 'apply_db';
+  at: string;
+  targetQueryId: string;
+  agentId: string;
+  references: string[];
+  updates: unknown[];
+  textWeightTarget: number;
+  textWeightSum: number;
+  textTotalDb: number | null;
+  textWeightWithinTarget: boolean;
+}
+
 export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
+  app.use(['/api', '/mcp', '/fn'], (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && !isLocalOrigin(String(origin))) {
+      res.status(403).json({ ok: false, error: 'Forbidden origin' });
+      return;
+    }
+    next();
+  });
 
   // Canvas /api/* and every tool call below all read/write this single SQLite DB.
   const db = new DeckFlowDb(
@@ -307,10 +367,16 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     return db.readGraph();
   }
 
+  function localBaseUrl(req: { socket: { localPort?: number | null } }): string {
+    const port = Number(req.socket.localPort) || Number(process.env.PORT || 3000);
+    return `http://127.0.0.1:${port}`;
+  }
+
   function callTool(
     targetDb: DeckFlowDb,
     name: string,
-    args: Record<string, unknown> = {}
+    args: Record<string, unknown> = {},
+    options: { callerAgentId?: string } = {}
   ) {
     if (name === 'recall_facts') {
       const agentId = String(args.agentId ?? '');
@@ -319,13 +385,16 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         throw new Error('db is required');
       }
       const current = targetDb.readGraph();
+      const activeRun = activeAgentRuns.get(agentId);
+      const explicitQuery = typeof args.query === 'string' ? args.query.trim() : '';
+      const effectiveQuery = explicitQuery || activeRun?.query || '';
       const result = recallFacts(current, {
         agentId,
         db: normalizeRecallDb(args.db),
+        ...(effectiveQuery ? { query: effectiveQuery } : {}),
       });
       targetDb.writeGraph(result.graph);
 
-      const activeRun = activeAgentRuns.get(agentId);
       if (activeRun) {
         const factIds = result.facts.map((fact) => fact.id);
         activeRun.db = result.db;
@@ -334,7 +403,11 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         activeRun.events.push({
           at: new Date().toISOString(),
           tool: 'recall_facts',
-          arguments: { agentId, db: result.db },
+          arguments: {
+            agentId,
+            db: result.db,
+            ...(effectiveQuery ? { query: effectiveQuery } : {}),
+          },
           returned: factIds.length,
           factIds,
           facts: result.facts.map((fact) => ({
@@ -356,7 +429,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       });
       targetDb.writeGraph(result.graph);
       const targetAgentId = Array.isArray(result.key) ? String(result.key[1] ?? '') : '';
-      const activeRun = targetAgentId ? activeAgentRuns.get(targetAgentId) : undefined;
+      const activeRun =
+        (targetAgentId ? activeAgentRuns.get(targetAgentId) : undefined) ??
+        (options.callerAgentId ? activeAgentRuns.get(options.callerAgentId) : undefined);
       if (activeRun) {
         activeRun.events.push({
           at: new Date().toISOString(),
@@ -390,9 +465,14 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         },
         result: { previous: result.previous, changed: result.changed },
       };
-      for (const activeRun of activeAgentRuns.values()) {
-        activeRun.events.push(event);
-      }
+      const callerRun = options.callerAgentId
+        ? activeAgentRuns.get(options.callerAgentId)
+        : undefined;
+      const activeRun =
+        callerRun ??
+        (activeAgentRuns.size === 1 ? [...activeAgentRuns.values()][0] : undefined);
+      // Only attribute to the caller (or the lone active run), never broadcast to all runs.
+      if (activeRun) activeRun.events.push(event);
       return {
         nodeId: result.node.id,
         x: result.node.x,
@@ -423,9 +503,11 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       isolated: Boolean(contextOptions.isolated),
       mcpCall: async (toolName: string, args?: Record<string, unknown>) =>
         callTool(targetDb, toolName, args ?? {}),
-      beginAgentRun: (agentId: string) => {
+      beginAgentRun: (agentId: string, query = '', depth = 0) => {
         activeAgentRuns.set(agentId, {
           startedAt: new Date().toISOString(),
+          query,
+          depth,
           db: null,
           factIds: new Set(),
           calls: [],
@@ -465,9 +547,162 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     };
   }
 
+  async function executeAgentFunction(
+    fnPath: string,
+    rawInput: unknown,
+    options: { requestBaseUrl?: string; depth?: number } = {}
+  ): Promise<{ status: number; body: Record<string, any> }> {
+    const input =
+      rawInput && typeof rawInput === 'object'
+        ? (rawInput as Record<string, unknown>)
+        : {};
+    const inputAgentId = typeof input.agentId === 'string' ? input.agentId : '';
+    const queryModel = typeof input.model === 'string' ? input.model : null;
+    const queryPrompt = typeof input.prompt === 'string' ? input.prompt : '';
+    const question = typeof input.question === 'string' ? input.question.trim() : '';
+    const depth = options.depth ?? 0;
+
+    if (depth > 3) {
+      return {
+        status: 400,
+        body: { ok: false, error: 'Agent recursion depth limit exceeded (max 3)' },
+      };
+    }
+    if (inputAgentId && activeAgentRuns.has(inputAgentId)) {
+      return {
+        status: 409,
+        body: { ok: false, error: `Agent is already running: ${inputAgentId}` },
+      };
+    }
+
+    const queryId = crypto.randomUUID();
+    const startedAt = new Date();
+    const startedMs = startedAt.getTime();
+    let finalized: AgentRunSummary | null = null;
+    let resultRecord: Record<string, unknown> = {};
+    let queryError: string | null = null;
+
+    try {
+      delete requireFromHere.cache[fnPath];
+      const fnModule = requireFromHere(fnPath) as {
+        main?: (
+          input: Record<string, unknown>,
+          ctx: Record<string, unknown>
+        ) => Promise<unknown> | unknown;
+        testCases?: unknown[];
+      };
+      if (typeof fnModule.main !== 'function' || !Array.isArray(fnModule.testCases)) {
+        throw new Error('Function must export { main, testCases } (pi-runner contract)');
+      }
+
+      const ctx = createContext(db, { baseUrl: options.requestBaseUrl });
+      if (inputAgentId) {
+        ctx.beginAgentRun(inputAgentId, question || queryPrompt, depth);
+      }
+      let result: unknown;
+      try {
+        result = await fnModule.main(input, ctx);
+      } finally {
+        finalized = inputAgentId ? ctx.finalizeAgentRun(inputAgentId) : null;
+      }
+      resultRecord =
+        result && typeof result === 'object'
+          ? (result as Record<string, unknown>)
+          : {};
+      if (finalized) {
+        resultRecord.db = finalized.db;
+        resultRecord.toolCalls = finalized.calls.map((call) => ({
+          tool: 'recall_facts',
+          arguments: {
+            agentId:
+              typeof resultRecord.agentId === 'string'
+                ? resultRecord.agentId
+                : inputAgentId,
+            db: call.db,
+          },
+          returned: call.factIds.length,
+        }));
+      }
+      const answer = hideHiddenBrand(
+        typeof resultRecord.answer === 'string' ? resultRecord.answer : ''
+      );
+      if (typeof resultRecord.answer === 'string') resultRecord.answer = answer;
+      const producingAgentId =
+        typeof resultRecord.agentId === 'string'
+          ? resultRecord.agentId
+          : inputAgentId;
+      // The result lives on the producing agent card; others read it like a text card.
+      if (
+        answer.trim() &&
+        producingAgentId &&
+        db
+          .readGraph()
+          .nodes.some(
+            (node) => node.id === producingAgentId && node.type === 'agent'
+          )
+      ) {
+        const updated = setAgentResult(db.readGraph(), {
+          agentId: producingAgentId,
+          text: answer,
+        });
+        db.writeGraph(updated.graph);
+      }
+      resultRecord.queryId = queryId;
+      const graph = db.readGraph();
+      return {
+        status: 200,
+        body: { ok: true, result: resultRecord, graph, stats: graphStats(graph) },
+      };
+    } catch (error) {
+      queryError = String(error);
+      return { status: 500, body: { ok: false, error: queryError } };
+    } finally {
+      const graph = db.readGraph();
+      const loggedAgentId =
+        typeof resultRecord.agentId === 'string' && resultRecord.agentId
+          ? resultRecord.agentId
+          : inputAgentId || null;
+      const weightMetrics = loggedAgentId
+        ? textIncomingWeightMetrics(graph, loggedAgentId)
+        : { textEdgeCount: 0, weightSum: 0, totalDb: null, withinTarget: false };
+      const logRecord: QueryLogRecord = {
+        id: queryId,
+        startedAt: startedAt.toISOString(),
+        finishedAt: new Date().toISOString(),
+        durationMs: Date.now() - startedMs,
+        status: queryError ? 'error' : 'ok',
+        agentId: loggedAgentId,
+        model: queryModel,
+        prompt: queryPrompt,
+        answer: typeof resultRecord.answer === 'string' ? resultRecord.answer : '',
+        db: finalized?.db ?? null,
+        calls: (finalized?.calls ?? []).map((call) => ({
+          db: call.db,
+          factIds: [...call.factIds],
+        })),
+        trajectory: (finalized?.events ?? []).map((event) => ({ ...event })),
+        edges: loggedAgentId
+          ? graph.edges
+              .filter((edge) => edge.key[1] === loggedAgentId)
+              .map((edge) => ({ key: edge.key, db: edge.db }))
+          : [],
+        textEdgeCount: weightMetrics.textEdgeCount,
+        textWeightSum: weightMetrics.weightSum,
+        textTotalDb: weightMetrics.totalDb,
+        textWeightWithinTarget: weightMetrics.withinTarget,
+        error: queryError,
+      };
+      try {
+        appendJsonLine(queryLogPath, logRecord);
+      } catch {
+        // Logging must not turn a completed query into an HTTP failure.
+      }
+    }
+  }
+
   async function askRootAgent(
     questionInput: unknown,
-    baseUrl: string
+    options: { baseUrl?: string; callerAgentId?: string } = {}
   ): Promise<{ status: number; body: Record<string, any> }> {
     const question = typeof questionInput === 'string' ? questionInput.trim() : '';
     if (!question) {
@@ -483,30 +718,38 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
         body: { ok: false, error: `Root agent is already running: ${root.id}`, rootAgentId: root.id },
       };
     }
+    const callerRun = options.callerAgentId
+      ? activeAgentRuns.get(options.callerAgentId)
+      : undefined;
+    const depth = callerRun ? callerRun.depth + 1 : 0;
+    if (depth > 3) {
+      return {
+        status: 409,
+        body: { ok: false, error: 'Agent recursion depth limit exceeded (max 3)', rootAgentId: root.id },
+      };
+    }
+    const fnPath = resolveFunctionPath('deckflow', 'agent');
+    if (!fnPath) {
+      return {
+        status: 500,
+        body: { ok: false, error: 'Agent function not found: deckflow/agent' },
+      };
+    }
     const rootPrompt = typeof root.prompt === 'string' ? root.prompt.trim() : '';
     const prompt = [rootPrompt, question].filter(Boolean).join('\n\n');
-    const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        input: {
-          agentId: root.id,
-          model: root.model,
-          prompt,
-        },
-      }),
-    });
-    const raw = await response.text();
-    let payload: Record<string, any>;
-    try {
-      const parsed = JSON.parse(raw);
-      payload = parsed && typeof parsed === 'object' ? parsed : { ok: false, error: String(parsed) };
-    } catch {
-      payload = { ok: false, error: raw.slice(0, 500) || `HTTP ${response.status}` };
-    }
+    const executed = await executeAgentFunction(
+      fnPath,
+      {
+        agentId: root.id,
+        model: root.model,
+        prompt,
+        question,
+      },
+      { requestBaseUrl: options.baseUrl, depth }
+    );
     return {
-      status: response.status,
-      body: { ...payload, rootAgentId: root.id, question },
+      status: executed.status,
+      body: { ...executed.body, rootAgentId: root.id, question },
     };
   }
 
@@ -517,8 +760,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
 
   app.post('/api/ask', async (req, res) => {
     try {
-      const baseUrl = `${req.protocol}://${req.get('host')}`;
-      const asked = await askRootAgent(req.body?.question, baseUrl);
+      const asked = await askRootAgent(req.body?.question, {
+        baseUrl: localBaseUrl(req),
+      });
       res.status(asked.status).json(asked.body);
     } catch (error) {
       res.status(500).json({ ok: false, error: String(error) });
@@ -643,6 +887,23 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       }
       const metrics = textIncomingWeightMetrics(next, agent.id);
       db.writeGraph(next);
+      const audit: ApplyDbAuditRecord = {
+        kind: 'apply_db',
+        at: new Date().toISOString(),
+        targetQueryId: log.id,
+        agentId: agent.id,
+        references,
+        updates,
+        textWeightTarget: TEXT_WEIGHT_TARGET,
+        textWeightSum: metrics.weightSum,
+        textTotalDb: metrics.totalDb,
+        textWeightWithinTarget: metrics.withinTarget,
+      };
+      try {
+        appendJsonLine(queryLogPath, audit);
+      } catch {
+        // Audit logging must not undo the persisted DB normalization.
+      }
       res.json({
         ok: true,
         queryId: log.id,
@@ -704,7 +965,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'canvas', version: '0.3.0' },
           instructions:
-            'Shared fact canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards and set their edge dB), set_db (change an existing [src, dst] edge dB), set_position (move a node x/y; canvas dragging writes the same DB coordinates), and ask_root_agent (ask the canvas root agent one question; HTTP equivalent POST /api/ask with {"question":"..."}). Root is the agent with id "root", otherwise the topmost agent with no incoming agent -> agent edge.',
+            'Shared fact canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards; agent cards return their latest result; optional query defaults to the current question; sets recalled edge dB), set_db (change an existing [src, dst] edge dB), set_position (move a node x/y; canvas dragging writes the same DB coordinates), and ask_root_agent (ask the canvas root agent one question; HTTP equivalent POST /api/ask with {"question":"..."}). Root is the agent with id "root", otherwise the topmost agent with no outgoing edge to another agent (edges are [recalled source, caller agent]).',
         },
       });
       return;
@@ -727,15 +988,33 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           arguments?: Record<string, unknown>;
         };
         if (!params.name) throw new Error('tools/call requires params.name');
+        const callerAgentId =
+          typeof req.query.agentId === 'string' ? req.query.agentId : '';
         if (params.name === 'ask_root_agent') {
-          const baseUrl = `${req.protocol}://${req.get('host')}`;
-          const asked = await askRootAgent(params.arguments?.question, baseUrl);
+          const asked = await askRootAgent(params.arguments?.question, {
+            baseUrl: localBaseUrl(req),
+            callerAgentId,
+          });
           if (!asked.body?.ok) {
             throw new Error(
               String(asked.body?.error || `ask_root_agent failed: HTTP ${asked.status}`)
             );
           }
           const result = asked.body.result ?? {};
+          const callerRun = callerAgentId
+            ? activeAgentRuns.get(callerAgentId)
+            : undefined;
+          if (callerRun) {
+            callerRun.events.push({
+              at: new Date().toISOString(),
+              tool: 'ask_root_agent',
+              arguments: { question: asked.body.question },
+              result: {
+                rootAgentId: asked.body.rootAgentId ?? null,
+                queryId: typeof result.queryId === 'string' ? result.queryId : null,
+              },
+            });
+          }
           const payload = {
             ok: true,
             rootAgentId: asked.body.rootAgentId,
@@ -755,7 +1034,9 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           });
           return;
         }
-        const payload = callTool(db, params.name, params.arguments ?? {});
+        const payload = callTool(db, params.name, params.arguments ?? {}, {
+          callerAgentId,
+        });
         res.json({
           jsonrpc: '2.0',
           id,
@@ -793,146 +1074,40 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       res.status(400).json({ ok: false, error: 'Invalid function path' });
       return;
     }
-
-    const fnDir = path.resolve(process.cwd(), 'functions', folder);
-    const fnPath = path.resolve(fnDir, `${name}.cjs`);
-    if (!fnPath.startsWith(fnDir + path.sep) || !fs.existsSync(fnPath)) {
+    const fnPath = resolveFunctionPath(folder, name);
+    if (!fnPath) {
       res.status(404).json({ ok: false, error: `Function not found: ${folder}/${name}` });
       return;
     }
-
-    const queryId = crypto.randomUUID();
-    const startedAt = new Date();
-    const startedMs = startedAt.getTime();
-    let inputAgentId = '';
-    let queryModel: string | null = null;
-    let queryPrompt = '';
-    let finalized: AgentRunSummary | null = null;
-    let resultRecord: Record<string, unknown> = {};
-    let queryError: string | null = null;
-
     try {
-      const input =
-        req.body?.input && typeof req.body.input === 'object' ? req.body.input : {};
-      inputAgentId = typeof input.agentId === 'string' ? input.agentId : '';
-      queryModel = typeof input.model === 'string' ? input.model : null;
-      queryPrompt = typeof input.prompt === 'string' ? input.prompt : '';
-      delete requireFromHere.cache[fnPath];
-      const fnModule = requireFromHere(fnPath) as {
-        main?: (input: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<unknown> | unknown;
-        testCases?: unknown[];
-      };
-      if (typeof fnModule.main !== 'function' || !Array.isArray(fnModule.testCases)) {
-        throw new Error('Function must export { main, testCases } (pi-runner contract)');
-      }
-
-      const baseUrl = `${req.protocol}://${req.get('host')}`;
-      const ctx = createContext(db, { baseUrl });
-      if (inputAgentId) ctx.beginAgentRun(inputAgentId);
-      let result: unknown;
-      try {
-        result = await fnModule.main(input, ctx);
-      } finally {
-        finalized = inputAgentId ? ctx.finalizeAgentRun(inputAgentId) : null;
-      }
-      resultRecord =
-        result && typeof result === 'object'
-          ? (result as Record<string, unknown>)
-          : {};
-      if (finalized) {
-        resultRecord.db = finalized.db;
-        resultRecord.toolCalls = finalized.calls.map((call) => ({
-          tool: 'recall_facts',
-          arguments: {
-            agentId: typeof resultRecord.agentId === 'string' ? resultRecord.agentId : inputAgentId,
-            db: call.db,
-          },
-          returned: call.factIds.length,
-        }));
-      }
-      const answer = hideHiddenBrand(
-        typeof resultRecord.answer === 'string' ? resultRecord.answer : ''
-      );
-      if (typeof resultRecord.answer === 'string') resultRecord.answer = answer;
-      const producingAgentId =
-        typeof resultRecord.agentId === 'string'
-          ? resultRecord.agentId
-          : typeof input.agentId === 'string'
-            ? input.agentId
-            : '';
-      // Agent output becomes a plain text box in the shared DB.
-      if (answer.trim() && producingAgentId) {
-        const appended = appendAgentResultFact(db.readGraph(), {
-          agentId: producingAgentId,
-          text: answer,
-        });
-        db.writeGraph(appended.graph);
-        resultRecord.resultFactId = appended.node.id;
-      }
-      resultRecord.queryId = queryId;
-      const graph = db.readGraph();
-      res.json({ ok: true, result: resultRecord, graph, stats: graphStats(graph) });
+      const executed = await executeAgentFunction(fnPath, req.body?.input, {
+        requestBaseUrl: localBaseUrl(req),
+      });
+      res.status(executed.status).json(executed.body);
     } catch (error) {
-      queryError = String(error);
-      res.status(500).json({ ok: false, error: queryError });
-    } finally {
-      const graph = db.readGraph();
-      const loggedAgentId =
-        typeof resultRecord.agentId === 'string' && resultRecord.agentId
-          ? resultRecord.agentId
-          : inputAgentId || null;
-      const weightMetrics = loggedAgentId
-        ? textIncomingWeightMetrics(graph, loggedAgentId)
-        : { textEdgeCount: 0, weightSum: 0, totalDb: null, withinTarget: false };
-      const logRecord: QueryLogRecord = {
-        id: queryId,
-        startedAt: startedAt.toISOString(),
-        finishedAt: new Date().toISOString(),
-        durationMs: Date.now() - startedMs,
-        status: queryError ? 'error' : 'ok',
-        agentId: loggedAgentId,
-        model: queryModel,
-        prompt: queryPrompt,
-        answer: typeof resultRecord.answer === 'string' ? resultRecord.answer : '',
-        db: finalized?.db ?? null,
-        calls: (finalized?.calls ?? []).map((call) => ({
-          db: call.db,
-          factIds: [...call.factIds],
-        })),
-        trajectory: (finalized?.events ?? []).map((event) => ({ ...event })),
-        resultFactId:
-          typeof resultRecord.resultFactId === 'string' ? resultRecord.resultFactId : null,
-        edges: loggedAgentId
-          ? graph.edges
-              .filter((edge) => edge.key[1] === loggedAgentId)
-              .map((edge) => ({ key: edge.key, db: edge.db }))
-          : [],
-        textEdgeCount: weightMetrics.textEdgeCount,
-        textWeightSum: weightMetrics.weightSum,
-        textTotalDb: weightMetrics.totalDb,
-        textWeightWithinTarget: weightMetrics.withinTarget,
-        error: queryError,
-      };
-      try {
-        appendQueryLog(queryLogPath, logRecord);
-      } catch {
-        // Logging must not turn a completed query into an HTTP failure.
-      }
+      res.status(500).json({ ok: false, error: String(error) });
     }
   });
 
   app.post('/fn/:folder/:name/test', async (req, res) => {
     const folder = String(req.params.folder);
     const name = String(req.params.name);
-    const fnPath = path.resolve(process.cwd(), 'functions', folder, `${name}.cjs`);
-    if (!fs.existsSync(fnPath)) {
+    if (!/^[A-Za-z0-9_-]+$/.test(folder) || !/^[A-Za-z0-9_-]+$/.test(name)) {
+      res.status(400).json({ ok: false, error: 'Invalid function path' });
+      return;
+    }
+    const fnPath = resolveFunctionPath(folder, name);
+    if (!fnPath) {
       res.status(404).json({ ok: false, error: 'Function not found' });
       return;
     }
     try {
       delete requireFromHere.cache[fnPath];
       const fnModule = requireFromHere(fnPath) as {
-        main: (input: Record<string, unknown>, ctx: Record<string, unknown>) => Promise<unknown> | unknown;
+        main: (
+          input: Record<string, unknown>,
+          ctx: Record<string, unknown>
+        ) => Promise<unknown> | unknown;
         testCases: Array<{ name?: string; input?: Record<string, unknown> }>;
       };
       const results = [];
@@ -944,7 +1119,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
             ? testCase.input.agentId
             : '';
         const testCtx = createContext(testDb, {
-          baseUrl: `${req.protocol}://${req.get('host')}`,
+          baseUrl: localBaseUrl(req),
           isolated: true,
         });
         if (testAgentId) testCtx.beginAgentRun(testAgentId);

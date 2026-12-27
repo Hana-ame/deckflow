@@ -230,6 +230,7 @@ test('MCP recall_facts uses agent + dB to recall other text/agent cards', async 
       y: 520,
       model: 'sensenova/sensenova-6.8-flash-lite',
       prompt: '测试召回 agent 卡片 强度规则',
+      result: '测试召回 agent 卡片 结果',
       createdAt: 10,
     },
     {
@@ -366,7 +367,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.match(lastPromptBody.message, /这个画布的规则和用法是什么？/);
   assert.equal(
     lastWorkspaceSnapshot.mcp?.mcpServers?.canvas?.url,
-    `${baseUrl}/mcp`
+    `${baseUrl}/mcp?agentId=agent-seed`
   );
   assert.equal(
     lastWorkspaceSnapshot.mcp?.mcpServers?.canvas?.exposure,
@@ -393,6 +394,15 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
     agentId: 'agent-seed',
     db: -20,
   });
+  assert.equal('resultFactId' in data.result, false);
+  assert.equal(
+    data.graph.nodes.find((node: any) => node.id === 'agent-seed')?.result,
+    data.result.answer
+  );
+  assert.equal(
+    data.graph.nodes.some((node: any) => node.id.startsWith('text-result-')),
+    false
+  );
   assert.ok(data.result.facts.length <= data.result.recallLimit);
   const afterRunGraph = await getGraph();
   const recalledEdges = afterRunGraph.edges.filter(
@@ -426,7 +436,7 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
         event.tool === 'recall_facts' && event.arguments.agentId === 'agent-seed'
     )
   );
-  assert.equal(queryLog.resultFactId, data.result.resultFactId);
+  assert.equal('resultFactId' in queryLog, false);
   assert.ok(queryLog.edges.length > 0);
   assert.ok(queryLog.edges.every((edge: any) => edge.db === -20));
   const textIdsAfterRun = new Set(
@@ -481,10 +491,9 @@ test('agent result card strips hidden product names before display', async () =>
   assert.equal(response.status, 200);
   assert.equal(data.ok, true);
   assert.equal(data.result.answer, '本画布的规则已在本画布中说明。');
-  const resultNode = data.graph.nodes.find(
-    (node: any) => node.id === data.result.resultFactId
-  );
-  assert.equal(resultNode?.text, '本画布的规则已在本画布中说明。');
+  const resultAgent = data.graph.nodes.find((node: any) => node.id === 'agent-seed');
+  assert.equal(resultAgent?.result, '本画布的规则已在本画布中说明。');
+  assert.equal('resultFactId' in data.result, false);
   assert.doesNotMatch(JSON.stringify(data.graph), /deckflow|flowdeck|sourcefield/i);
   nextToolDbs = [-20];
 });
@@ -566,8 +575,17 @@ test('query log apply-db normalizes referenced text weights to linear sum 1', as
   const otherDb = incomingTextEdges
     .filter((edge: any) => !['text-ref', 'text-ref2'].includes(edge.key[0]))
     .map((edge: any) => edge.db);
-  assert.equal(refDb.length, 2);
+  assert.ok(refDb.length === 2);
   assert.ok(refDb.every((db: number) => otherDb.every((other: number) => db > other)));
+  const logLines = fs
+    .readFileSync(queryLogPath, 'utf8')
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  const audit = logLines.at(-1);
+  assert.equal(audit.kind, 'apply_db');
+  assert.equal(audit.targetQueryId, data.result.queryId);
+  assert.equal(audit.textWeightWithinTarget, true);
   nextToolDbs = [-20];
 });
 
@@ -643,14 +661,15 @@ test('HTTP /api/ask and MCP ask_root_agent run the root agent with system prompt
     String(lastPromptBody.message),
     /用户 Prompt：\n系统提示：按画布规则回答\n\n用户问题：这个画布是什么？/
   );
-  const resultNode = data.graph.nodes.find((node: any) => node.id === data.result.resultFactId);
-  assert.equal(resultNode?.text, data.result.answer);
+  const resultAgent = data.graph.nodes.find((node: any) => node.id === 'root');
+  assert.equal(resultAgent?.result, data.result.answer);
+  assert.equal('resultFactId' in data.result, false);
   const logsResponse = await fetch(`${baseUrl}/api/query-logs?agentId=root&limit=5`);
   const logs = ((await logsResponse.json()) as any).logs;
   const log = logs.at(-1);
   assert.equal(log.agentId, 'root');
   assert.equal(log.prompt, data.result.prompt);
-  assert.equal(log.resultFactId, data.result.resultFactId);
+  assert.equal('resultFactId' in log, false);
 
   const viaMcp = await callTool('ask_root_agent', { question: '第二个问题？' }, 50);
   assert.equal(viaMcp.ok, true);
@@ -659,6 +678,26 @@ test('HTTP /api/ask and MCP ask_root_agent run the root agent with system prompt
   assert.equal(viaMcp.prompt, '系统提示：按画布规则回答\n\n第二个问题？');
   assert.match(viaMcp.result.answer, /^fake pi-runner answer/);
   assert.ok(viaMcp.result.queryId);
-  assert.equal(typeof viaMcp.result.resultFactId, 'string');
+  assert.equal('resultFactId' in viaMcp.result, false);
   nextToolDbs = [-20];
+});
+
+test('security: rejects non-local Origin and path traversal on /fn test route', async () => {
+  const crossOrigin = await fetch(`${baseUrl}/api/state`, {
+    headers: { Origin: 'https://evil.example' },
+  });
+  assert.equal(crossOrigin.status, 403);
+
+  const localOrigin = await fetch(`${baseUrl}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: 'http://127.0.0.1:3000' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list' }),
+  });
+  assert.equal(localOrigin.status, 200);
+
+  const traversal = await fetch(
+    `${baseUrl}/fn/..%2F..%2Fetc%2Fpasswd/agent/test`,
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }
+  );
+  assert.equal(traversal.status, 400);
 });
