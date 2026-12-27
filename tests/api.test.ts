@@ -6,6 +6,7 @@ import path from 'node:path';
 import test, { after, before } from 'node:test';
 import type { Server } from 'node:http';
 import { createDeckFlowApp } from '../server/deckflowServer.ts';
+import { rankFacts } from '../src/engine/deckflow.ts';
 
 let app: ReturnType<typeof createDeckFlowApp>;
 let server: Server;
@@ -414,15 +415,27 @@ test('query log apply-dbm detects referenced text cards and sets minimal dBm', a
   assert.equal(applyResponse.status, 200);
   assert.equal(applied.ok, true);
   assert.deepEqual(applied.references.sort(), ['text-ref', 'text-ref2']);
-  assert.equal(applied.dbm, -10);
+  const graphBeforeApply = await getGraph();
+  const seededAgent = graphBeforeApply.nodes.find((node: any) => node.id === 'agent-seed');
+  const ordered = rankFacts(
+    graphBeforeApply,
+    'agent-seed',
+    seededAgent.prompt ?? '',
+    Math.max(1, graphBeforeApply.nodes.length - 1)
+  );
+  const farthestRank = Math.max(
+    ...applied.references.map((id: string) => ordered.findIndex((fact) => fact.id === id) + 1)
+  );
+  const expectedDbm = -10 * Math.ceil((farthestRank - 1) / 2);
+  assert.equal(applied.dbm, expectedDbm);
   assert.equal(applied.updates.length, 2);
-  assert.ok(applied.updates.every((update: any) => update.dbm === -10));
+  assert.ok(applied.updates.every((update: any) => update.dbm === expectedDbm));
   const after = await getGraph();
   for (const id of ['text-ref', 'text-ref2']) {
     const edge = after.edges.find(
       (item: any) => item.key[0] === id && item.key[1] === 'agent-seed'
     );
-    assert.equal(edge?.dbm, -10);
+    assert.equal(edge?.dbm, expectedDbm);
   }
   nextToolDbms = [-20];
 });

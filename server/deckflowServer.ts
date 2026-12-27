@@ -9,6 +9,7 @@ import {
   graphStats,
   isFieldGraph,
   normalizeDbm,
+  rankFacts,
   recallFacts,
   setEdgeDbm,
 } from '../src/engine/deckflow.ts';
@@ -216,6 +217,29 @@ function detectReferencedTextIds(log: QueryLogRecord, graph: FieldGraph): string
 function minimalDbmForFactCount(count: number): number {
   const required = Math.max(1, count);
   return normalizeDbm(-10 * Math.ceil((required - 1) / 2));
+}
+
+/** Highest dBm whose recall prefix covers the farthest-ranked required card. */
+function minimalDbmForReferencedIds(
+  graph: FieldGraph,
+  agentId: string,
+  references: string[]
+): number {
+  const agent = graph.nodes.find((node) => node.id === agentId);
+  if (!agent) return minimalDbmForFactCount(references.length);
+  const ordered = rankFacts(
+    graph,
+    agentId,
+    agent.prompt ?? '',
+    Math.max(1, graph.nodes.length - 1)
+  );
+  let maxPosition = 0;
+  for (const id of references) {
+    const position = ordered.findIndex((fact) => fact.id === id) + 1;
+    if (position > maxPosition) maxPosition = position;
+  }
+  if (maxPosition <= 0) return minimalDbmForFactCount(references.length);
+  return normalizeDbm(-10 * Math.ceil((maxPosition - 1) / 2));
 }
 
 export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
@@ -441,7 +465,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       const dbm =
         req.body?.dbm !== undefined && req.body?.dbm !== null && req.body?.dbm !== ''
           ? normalizeDbm(req.body.dbm)
-          : minimalDbmForFactCount(references.length);
+          : minimalDbmForReferencedIds(graph, agent.id, references);
       const next = cloneGraph(graph);
       const updates: Array<{
         key: [string, string];
