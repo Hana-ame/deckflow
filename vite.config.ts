@@ -22,8 +22,6 @@ function deckFlowApiPlugin(): Plugin {
 
 export default defineConfig(() => {
   return {
-    // GitHub Pages 项目页在 /<repo>/ 子路径下；本地与 Pages 部署共用同一配置。
-    base: process.env.VITE_BASE_PATH || '/',
     plugins: [react(), tailwindcss(), deckFlowApiPlugin()],
     resolve: {
       alias: {

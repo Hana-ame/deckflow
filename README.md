@@ -2,8 +2,7 @@
 
 极简事实画布，只保留两类卡片、平移缩放与三个 MCP 工具。
 
-- 在线演示（静态页）：<https://hana-ame.github.io/deckflow/>
-- 本机完整服务（含 MCP / pi-runner）：`npm run build && npm start` → <http://127.0.0.1:3000/>（需本机 pi-runner 运行在 `127.0.0.1:4000`）
+- 本机完整服务（含 SQLite / MCP / pi-runner）：`npm run dev` → <http://127.0.0.1:3000/>（需本机 pi-runner 运行在 `127.0.0.1:4000`）；或 `npm run build && npm start`。
 
 ## 规则
 
@@ -13,7 +12,6 @@
 - **画布**：拖卡片移动；拖空白无限平移；滚轮缩放。hover 卡片时高亮相关卡片并显示连线与 dB。
 - **连线 key**：二元数组 `[src, dst]`（如 `["text-seed", "agent-seed"]`）；来源可以是 text 或 agent 卡片，目标是 agent 卡片。
 - **统一 DB**：画布、MCP、pi-runner 对接入口共用一个 SQLite 文件（默认 `data/deckflow.db`，`DECKFLOW_DB_PATH` 可覆盖；测试用 `:memory:`）。
-- **静态页**：GitHub Pages 只展示静态画布；MCP、Agent 执行与统一 DB 需运行本机服务。
 
 ## MCP
 
@@ -63,6 +61,5 @@ npm run verify    # lint + test + build
 
 ## 部署
 
-- `CI`：push / PR 跑 lint、test、build 与本地服务 smoke。
-- `Deploy Pages`：push main 构建静态页到 GitHub Pages；MCP 与 Agent 执行使用本机服务。
-- 本机完整数据库、MCP 与 Agent 执行需要 `npm run dev` / `npm start`，并且本机 pi-runner 已在 `DECKFLOW_PI_RUNNER_URL`（默认 `http://127.0.0.1:4000`）运行。
+- 只支持本机部署：`npm run dev`，或 `npm run build && npm start`。SQLite、MCP 与 Agent 执行都依赖本机 Node 服务，并且 Agent 执行需要本机 pi-runner 在 `DECKFLOW_PI_RUNNER_URL`（默认 `http://127.0.0.1:4000`）运行。
+- GitHub Pages 是纯静态托管，无法运行 SQLite、响应 MCP/HTTP 请求或调用 pi-runner，因此不提供 Pages 部署。
