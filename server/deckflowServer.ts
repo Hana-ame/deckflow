@@ -12,7 +12,7 @@ import {
   recallFacts,
   setEdgeDbm,
 } from '../src/engine/deckflow.ts';
-import type { FieldGraph } from '../src/engine/deckflow.ts';
+import type { FieldEdge, FieldGraph } from '../src/engine/deckflow.ts';
 import { DeckFlowDb } from './deckflowDb.ts';
 
 const requireFromHere = createRequire(import.meta.url);
@@ -44,6 +44,7 @@ interface AgentRunEvent {
   arguments: Record<string, unknown>;
   returned?: number;
   factIds?: string[];
+  facts?: Array<{ id: string; type: string; text: string }>;
   result?: unknown;
 }
 
@@ -146,6 +147,77 @@ function readQueryLogs(
   return logs.slice(-options.limit);
 }
 
+function findQueryLog(logPath: string, id: string): QueryLogRecord | null {
+  if (!fs.existsSync(logPath)) return null;
+  const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    try {
+      const record = JSON.parse(lines[index]) as QueryLogRecord;
+      if (record.id === id) return record;
+    } catch {
+      // Ignore malformed lines.
+    }
+  }
+  return null;
+}
+
+function collectQueryLogTextFacts(
+  log: QueryLogRecord,
+  graph: FieldGraph
+): Map<string, { type: string; text: string }> {
+  const facts = new Map<string, { type: string; text: string }>();
+  const put = (id: string, type: string, text: string) => {
+    if (!id) return;
+    const node = graph.nodes.find((item) => item.id === id);
+    facts.set(id, {
+      type: node?.type ?? type ?? '',
+      text: node
+        ? node.text ?? (node.type === 'agent' ? node.prompt ?? '' : '')
+        : text ?? '',
+    });
+  };
+  for (const event of log.trajectory ?? []) {
+    for (const fact of event.facts ?? []) put(fact.id, fact.type, fact.text);
+  }
+  for (const call of log.calls ?? []) {
+    for (const id of call.factIds ?? []) put(id, '', '');
+  }
+  for (const edge of log.edges ?? []) put(edge.key?.[0] ?? '', '', '');
+  return facts;
+}
+
+/** Find text cards referenced in a query answer (path / basename / title match). */
+function detectReferencedTextIds(log: QueryLogRecord, graph: FieldGraph): string[] {
+  const answer = String(log.answer ?? '').toLowerCase();
+  const compactAnswer = answer.replace(/\s+/g, '');
+  const matches = (candidate: string): boolean => {
+    const value = candidate.trim().toLowerCase();
+    if (!value) return false;
+    return answer.includes(value) || compactAnswer.includes(value.replace(/\s+/g, ''));
+  };
+  const referenced: string[] = [];
+  for (const [id, fact] of collectQueryLogTextFacts(log, graph)) {
+    const node = graph.nodes.find((item) => item.id === id);
+    if (!node || node.type !== 'text') continue;
+    const text = node.text ?? fact.text ?? '';
+    const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    const pathLine = lines.find((line) => /^notes\//i.test(line) || /\.md$/i.test(line)) ?? '';
+    const basename = pathLine.replace(/^notes\//i, '').replace(/\.md$/i, '');
+    const title = lines.filter((line) => line !== pathLine).join(' ').trim();
+    const candidates = [pathLine, basename];
+    if (title.length >= 4) candidates.push(title);
+    if (!pathLine && text.trim().length >= 8) candidates.push(text.trim());
+    if (candidates.some(matches)) referenced.push(id);
+  }
+  return [...new Set(referenced)];
+}
+
+/** Highest dBm whose recall limit can cover `count` required text cards. */
+function minimalDbmForFactCount(count: number): number {
+  const required = Math.max(1, count);
+  return normalizeDbm(-10 * Math.ceil((required - 1) / 2));
+}
+
 export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
   const app = express();
   app.use(express.json({ limit: '4mb' }));
@@ -206,6 +278,11 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           arguments: { agentId, dbm: result.dbm },
           returned: factIds.length,
           factIds,
+          facts: result.facts.map((fact) => ({
+            id: fact.id,
+            type: fact.type,
+            text: fact.text,
+          })),
         });
       }
 
@@ -314,6 +391,94 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
     try {
       const logs = readQueryLogs(queryLogPath, { limit, agentId });
       res.json({ ok: true, logPath: queryLogPath, logs });
+    } catch (error) {
+      res.status(500).json({ ok: false, error: String(error) });
+    }
+  });
+
+  // Turn one query log into dBm relations: text cards referenced by the answer
+  // become explicit [textId, agentId] edges with the smallest dBm that covers them.
+  app.post('/api/query-logs/:id/apply-dbm', (req, res) => {
+    try {
+      const log = findQueryLog(queryLogPath, String(req.params.id));
+      if (!log) {
+        res.status(404).json({ ok: false, error: `Query log not found: ${req.params.id}` });
+        return;
+      }
+      if (!log.agentId) {
+        res.status(400).json({ ok: false, error: 'Query log has no agentId' });
+        return;
+      }
+      const graph = db.readGraph();
+      const agent = graph.nodes.find(
+        (node) => node.id === log.agentId && node.type === 'agent'
+      );
+      if (!agent) {
+        res.status(400).json({ ok: false, error: `Agent not found: ${log.agentId}` });
+        return;
+      }
+
+      const requestedReferences: string[] | null = Array.isArray(req.body?.references)
+        ? (req.body.references as unknown[]).filter(
+            (item): item is string => typeof item === 'string'
+          )
+        : null;
+      const candidateIds: string[] =
+        requestedReferences !== null
+          ? [...new Set<string>(requestedReferences)]
+          : detectReferencedTextIds(log, graph);
+      const references: string[] = candidateIds.filter((id) =>
+        graph.nodes.some((node) => node.id === id && node.type === 'text')
+      );
+      if (!references.length) {
+        res.status(400).json({
+          ok: false,
+          error: 'No referenced text cards found; pass references:[textId] or use a log whose answer names a text card',
+        });
+        return;
+      }
+
+      const dbm =
+        req.body?.dbm !== undefined && req.body?.dbm !== null && req.body?.dbm !== ''
+          ? normalizeDbm(req.body.dbm)
+          : minimalDbmForFactCount(references.length);
+      const next = cloneGraph(graph);
+      const updates: Array<{
+        key: [string, string];
+        previousDbm: number | null;
+        dbm: number;
+        created: boolean;
+        changed: boolean;
+      }> = [];
+      for (const textId of references) {
+        let edge: FieldEdge | undefined = next.edges.find(
+          (item) => item.key[0] === textId && item.key[1] === agent.id
+        );
+        const previousDbm = edge ? edge.dbm : null;
+        if (edge) {
+          edge.dbm = dbm;
+        } else {
+          edge = { key: [textId, agent.id], dbm };
+          next.edges.push(edge);
+        }
+        updates.push({
+          key: [...edge.key] as [string, string],
+          previousDbm,
+          dbm,
+          created: previousDbm === null,
+          changed: previousDbm !== dbm,
+        });
+      }
+      db.writeGraph(next);
+      res.json({
+        ok: true,
+        queryId: log.id,
+        agentId: agent.id,
+        dbm,
+        references,
+        updates,
+        stats: graphStats(next),
+      });
     } catch (error) {
       res.status(500).json({ ok: false, error: String(error) });
     }

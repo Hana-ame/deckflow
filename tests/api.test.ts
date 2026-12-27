@@ -83,7 +83,9 @@ before(async () => {
         status: done ? 'idle' : 'running',
         turnCount: done ? 1 : 0,
         outputText: done
-          ? `fake pi-runner answer model=${lastPromptBody.provider}/${lastPromptBody.model}`
+          ? String(lastPromptBody.message || '').includes('引用日志')
+            ? '答案参考 notes/text-ref.md 与 notes/text-ref2.md。'
+            : `fake pi-runner answer model=${lastPromptBody.provider}/${lastPromptBody.model}`
           : '',
         lastStopReason: '',
         state: { isStreaming: !done },
@@ -362,6 +364,66 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(testData.results.length, 3);
   assert.ok(testData.results.every((item: any) => item.ok));
   assert.equal(testData.results[2].result.dbm, null);
+  nextToolDbms = [-20];
+});
+
+test('query log apply-dbm detects referenced text cards and sets minimal dBm', async () => {
+  const graph = await getGraph();
+  graph.nodes.push(
+    {
+      id: 'text-ref',
+      type: 'text',
+      x: 100,
+      y: 1000,
+      text: 'notes/text-ref.md\n参考文章标题',
+      createdAt: 30,
+    },
+    {
+      id: 'text-ref2',
+      type: 'text',
+      x: 100,
+      y: 1150,
+      text: 'notes/text-ref2.md\n参考第二篇',
+      createdAt: 31,
+    }
+  );
+  await syncGraph(graph);
+  nextToolDbms = [-30];
+  const response = await fetch(`${baseUrl}/fn/deckflow/agent`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      input: {
+        agentId: 'agent-seed',
+        model: 'sensenova/sensenova-6.8-flash-lite',
+        prompt: '引用日志：回答必须参考 notes/text-ref.md 和 notes/text-ref2.md',
+      },
+    }),
+  });
+  const data = (await response.json()) as any;
+  assert.equal(data.ok, true);
+  const applyResponse = await fetch(
+    `${baseUrl}/api/query-logs/${data.result.queryId}/apply-dbm`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }
+  );
+  const applied = (await applyResponse.json()) as any;
+  assert.equal(applyResponse.status, 200);
+  assert.equal(applied.ok, true);
+  assert.deepEqual(applied.references.sort(), ['text-ref', 'text-ref2']);
+  assert.equal(applied.dbm, -10);
+  assert.equal(applied.updates.length, 2);
+  assert.ok(applied.updates.every((update: any) => update.dbm === -10));
+  const after = await getGraph();
+  for (const id of ['text-ref', 'text-ref2']) {
+    const edge = after.edges.find(
+      (item: any) => item.key[0] === id && item.key[1] === 'agent-seed'
+    );
+    assert.equal(edge?.dbm, -10);
+  }
   nextToolDbms = [-20];
 });
 
