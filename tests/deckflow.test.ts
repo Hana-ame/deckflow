@@ -8,6 +8,7 @@ import {
   normalizeRecallDb,
   recallFacts,
   setEdgeDb,
+  setNodePosition,
 } from '../src/engine/deckflow.ts';
 import type { FieldNode } from '../src/engine/deckflow.ts';
 
@@ -47,6 +48,23 @@ test('edge key is [src, dst] and dB is mutable via setEdgeDb', () => {
     /Edge not found/
   );
   assert.throws(() => setEdgeDb(second.graph, { key: 'bad', db: -10 }), /edge key/);
+});
+
+test('setNodePosition changes a node coordinate and validates input', () => {
+  const graph = createInitialGraph();
+  const moved = setNodePosition(graph, { nodeId: 'text-seed', x: 123, y: 456 });
+  assert.equal(moved.changed, true);
+  assert.deepEqual(moved.previous, { x: 50, y: 150 });
+  assert.equal(moved.node.x, 123);
+  assert.equal(moved.node.y, 456);
+  assert.throws(
+    () => setNodePosition(graph, { nodeId: 'missing', x: 1, y: 2 }),
+    /Node not found/
+  );
+  assert.throws(
+    () => setNodePosition(graph, { nodeId: 'text-seed', x: 'bad', y: 2 }),
+    /finite numbers/
+  );
 });
 
 test('dB mapping: 0 strict, negative widens recall limit', () => {

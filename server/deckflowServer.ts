@@ -12,6 +12,7 @@ import {
   normalizeEdgeDb,
   recallFacts,
   setEdgeDb,
+  setNodePosition,
 } from '../src/engine/deckflow.ts';
 import type { FieldGraph } from '../src/engine/deckflow.ts';
 import { DeckFlowDb } from './deckflowDb.ts';
@@ -41,7 +42,7 @@ interface AgentRecallCall {
 
 interface AgentRunEvent {
   at: string;
-  tool: 'recall_facts' | 'set_db';
+  tool: 'recall_facts' | 'set_db' | 'set_position';
   arguments: Record<string, unknown>;
   returned?: number;
   factIds?: string[];
@@ -102,6 +103,20 @@ const MCP_TOOLS = [
         db: { type: 'number', description: '新的 dB 值：0、-10、-20、-30…' },
       },
       required: ['key', 'db'],
+    },
+  },
+  {
+    name: 'set_position',
+    description:
+      '修改画布上某个节点的坐标并写回统一 DB；画布拖动也写同一坐标（node.x / node.y）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodeId: { type: 'string', description: '节点 id（text 或 agent）' },
+        x: { type: 'number', description: '新的 x 坐标' },
+        y: { type: 'number', description: '新的 y 坐标' },
+      },
+      required: ['nodeId', 'x', 'y'],
     },
   },
 ];
@@ -339,6 +354,36 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
       return {
         key: result.key,
         db: result.edge.db,
+        changed: result.changed,
+      };
+    }
+
+    if (name === 'set_position') {
+      const current = targetDb.readGraph();
+      const result = setNodePosition(current, {
+        nodeId: args.nodeId,
+        x: args.x,
+        y: args.y,
+      });
+      targetDb.writeGraph(result.graph);
+      const event: AgentRunEvent = {
+        at: new Date().toISOString(),
+        tool: 'set_position',
+        arguments: {
+          nodeId: result.node.id,
+          x: result.node.x,
+          y: result.node.y,
+        },
+        result: { previous: result.previous, changed: result.changed },
+      };
+      for (const activeRun of activeAgentRuns.values()) {
+        activeRun.events.push(event);
+      }
+      return {
+        nodeId: result.node.id,
+        x: result.node.x,
+        y: result.node.y,
+        previous: result.previous,
         changed: result.changed,
       };
     }
@@ -590,7 +635,7 @@ export function createDeckFlowApp(options: DeckFlowAppOptions = {}) {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'deckflow', version: '0.2.0' },
           instructions:
-            'DeckFlow canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards and set their edge dB) and set_db (change an existing [src, dst] edge dB).',
+            'DeckFlow canvas backed by one shared SQLite DB. MCP tools: recall_facts (specify agentId + db to recall other text/agent cards and set their edge dB), set_db (change an existing [src, dst] edge dB), and set_position (move a node x/y; canvas dragging writes the same DB coordinates).',
         },
       });
       return;

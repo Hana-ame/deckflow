@@ -1,6 +1,6 @@
 {
   "name": "DeckFlow",
-  "description": "极简事实画布：text/agent 卡片、无限平移缩放、MCP recall_facts 与 set_db。",
+  "description": "极简事实画布：text/agent 卡片、无限平移缩放、MCP recall_facts / set_db / set_position。",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

@@ -184,7 +184,7 @@ test('health and initial state expose one text + one agent + one latent edge', a
   assert.equal(state.graph.edges.length, 1);
 });
 
-test('MCP exposes exactly recall_facts and set_db', async () => {
+test('MCP exposes exactly recall_facts, set_db and set_position', async () => {
   const init = await rpc(
     'initialize',
     { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test' } },
@@ -195,7 +195,7 @@ test('MCP exposes exactly recall_facts and set_db', async () => {
   const tools = await rpc('tools/list', {}, 2);
   assert.deepEqual(
     tools.result?.tools?.map((tool) => tool.name),
-    ['recall_facts', 'set_db']
+    ['recall_facts', 'set_db', 'set_position']
   );
 });
 
@@ -272,6 +272,43 @@ test('MCP set_db modifies an existing [src, dst] edge and persists it', async ()
 
   const bad = await rpc('tools/call', { name: 'set_db', arguments: { key: 'bad', db: 0 } }, 31);
   assert.equal(bad.result?.isError, true);
+});
+
+test('MCP set_position updates node coordinates in DB and drag sync persists', async () => {
+  const moved = await callTool(
+    'set_position',
+    { nodeId: 'text-seed', x: 321, y: 654 },
+    32
+  );
+  assert.equal(moved.nodeId, 'text-seed');
+  assert.equal(moved.x, 321);
+  assert.equal(moved.y, 654);
+  assert.equal(moved.previous.x, 50);
+  assert.equal(moved.previous.y, 150);
+  assert.equal(moved.changed, true);
+
+  const afterMcp = await getGraph();
+  const textNode = afterMcp.nodes.find((node: any) => node.id === 'text-seed');
+  assert.equal(textNode.x, 321);
+  assert.equal(textNode.y, 654);
+
+  const bad = await rpc(
+    'tools/call',
+    { name: 'set_position', arguments: { nodeId: 'no-such-node', x: 1, y: 2 } },
+    33
+  );
+  assert.equal(bad.result?.isError, true);
+
+  // Dragging on canvas posts the whole graph to /api/sync; coordinates persist in the same DB.
+  const dragged = await getGraph();
+  const dragTarget = dragged.nodes.find((node: any) => node.id === 'text-seed');
+  dragTarget.x = 111;
+  dragTarget.y = 222;
+  await syncGraph(dragged);
+  const afterDrag = await getGraph();
+  const movedAgain = afterDrag.nodes.find((node: any) => node.id === 'text-seed');
+  assert.equal(movedAgain.x, 111);
+  assert.equal(movedAgain.y, 222);
 });
 
 test('pi-runner compatible /fn endpoint runs one round and exposes testCases', async () => {

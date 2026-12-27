@@ -100,7 +100,7 @@ function prepareWorkspace({ nodeId, baseUrl, isolated }) {
             url: mcpUrl,
             exposure: 'direct',
             description:
-              'DeckFlow shared canvas MCP tools: recall_facts(agentId, db) and set_db(key, db).',
+              'DeckFlow shared canvas MCP tools: recall_facts(agentId, db), set_db(key, db) and set_position(nodeId, x, y).',
           },
         },
       },
@@ -113,7 +113,11 @@ function prepareWorkspace({ nodeId, baseUrl, isolated }) {
     path.join(piDir, 'settings.json'),
     `${JSON.stringify(
       {
-        defaultTools: ['mcp__deckflow__recall_facts', 'mcp__deckflow__set_db'],
+        defaultTools: [
+          'mcp__deckflow__recall_facts',
+          'mcp__deckflow__set_db',
+          'mcp__deckflow__set_position',
+        ],
       },
       null,
       2
@@ -135,7 +139,7 @@ async function runThroughPiRunner({ modelSpec, message, baseUrl, isolated }) {
     const body = {
       backend: 'pi',
       // Unrestricted here so MCP tools stay available; the workspace's
-      // .pi/settings.json restricts defaultTools to the two DeckFlow MCP tools.
+      // .pi/settings.json restricts defaultTools to the three DeckFlow MCP tools.
       toolProfile: 'full',
       workdir: workspaceDir,
       model: modelSpec.model,
@@ -190,8 +194,8 @@ async function main(input, ctx) {
 
   const message = [
     `你是 DeckFlow 画布上的单轮 Agent（agentId=${agentId}）。`,
-    '需要事实时调用 mcp__deckflow__recall_facts 工具，参数为 { agentId, db }（db 取 0 ~ -200 的 10 的倍数）。',
-    'dB 由你自己决定，可以多次调整后再次召回；以最终得出结论所用的 dB 为准。',
+    '可用工具：mcp__deckflow__recall_facts { agentId, db }（db 取 0 ~ -200 的 10 的倍数）、mcp__deckflow__set_db { key, db }、mcp__deckflow__set_position { nodeId, x, y }。',
+    '需要事实时调用 recall_facts；dB 由你自己决定，可以多次调整后再次召回；以最终得出结论所用的 dB 为准。',
     '不要调用其他工具。只输出最终答案。',
     '',
     '用户 Prompt：',

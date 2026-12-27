@@ -317,6 +317,33 @@ export function recallFacts(
   };
 }
 
+/** Modify the x/y position of one node and persist it through the graph DB. */
+export function setNodePosition(
+  input: FieldGraph,
+  args: { nodeId?: unknown; x: unknown; y: unknown }
+): {
+  graph: FieldGraph;
+  node: FieldNode;
+  previous: { x: number; y: number };
+  changed: boolean;
+} {
+  const nodeId = typeof args.nodeId === 'string' ? args.nodeId.trim() : '';
+  if (!nodeId) throw new Error('nodeId is required');
+  const x = typeof args.x === 'number' ? args.x : Number(args.x);
+  const y = typeof args.y === 'number' ? args.y : Number(args.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    throw new Error('x and y must be finite numbers');
+  }
+  const graph = cloneGraph(input);
+  const node = graph.nodes.find((item) => item.id === nodeId);
+  if (!node) throw new Error(`Node not found: ${nodeId}`);
+  const previous = { x: node.x, y: node.y };
+  const changed = node.x !== x || node.y !== y;
+  node.x = x;
+  node.y = y;
+  return { graph, node, previous, changed };
+}
+
 /** Modify the dB of one existing edge identified by its [src, dst] key. */
 export function setEdgeDb(
   input: FieldGraph,
