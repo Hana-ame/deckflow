@@ -15,6 +15,7 @@ let previousPiRunnerUrl: string | undefined;
 let testLogDir = '';
 let queryLogPath = '';
 let lastPromptBody: Record<string, any> = {};
+let lastWorkspaceSnapshot: Record<string, any> = {};
 let nextToolDbs = [-20];
 const pollCounts = new Map<string, number>();
 const resetSessions: string[] = [];
@@ -42,6 +43,20 @@ before(async () => {
       });
       req.on('end', async () => {
         lastPromptBody = JSON.parse(raw || '{}');
+        const workdir = String(lastPromptBody.workdir || '');
+        const readOptional = (filePath: string) =>
+          fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : null;
+        const mcpRaw = readOptional(path.join(workdir, '.pi', 'mcp.json'));
+        lastWorkspaceSnapshot = {
+          mcp: mcpRaw ? JSON.parse(mcpRaw) : null,
+          skill: readOptional(
+            path.join(workdir, '.pi', 'skills', 'deckflow', 'SKILL.md')
+          ),
+          skillTemplateCopied: fs.existsSync(
+            path.join(workdir, '.pi', 'skills', 'deckflow', 'mcp.json')
+          ),
+          settings: readOptional(path.join(workdir, '.pi', 'settings.json')),
+        };
         pollCounts.set(key, 0);
         const agentMatch = /agentId=([A-Za-z0-9_-]+)/.exec(
           String(lastPromptBody.message || '')
@@ -340,8 +355,23 @@ test('pi-runner compatible /fn endpoint runs one round and exposes testCases', a
   assert.equal(lastPromptBody.toolProfile, 'full');
   assert.match(String(lastPromptBody.workdir), /agent-workspaces/);
   assert.match(lastPromptBody.message, /agentId=agent-seed/);
-  assert.match(lastPromptBody.message, /mcp__deckflow__recall_facts/);
+  assert.doesNotMatch(lastPromptBody.message, /mcp__deckflow__/);
   assert.match(lastPromptBody.message, /DeckFlow 的强度规则是什么？/);
+  assert.equal(
+    lastWorkspaceSnapshot.mcp?.mcpServers?.deckflow?.url,
+    `${baseUrl}/mcp`
+  );
+  assert.equal(
+    lastWorkspaceSnapshot.mcp?.mcpServers?.deckflow?.exposure,
+    'deferred'
+  );
+  assert.match(String(lastWorkspaceSnapshot.skill), /^---\nname: deckflow\n/);
+  assert.match(String(lastWorkspaceSnapshot.skill), /tool_search/);
+  assert.match(String(lastWorkspaceSnapshot.skill), /recall_facts/);
+  assert.match(String(lastWorkspaceSnapshot.skill), /set_db/);
+  assert.match(String(lastWorkspaceSnapshot.skill), /set_position/);
+  assert.equal(lastWorkspaceSnapshot.skillTemplateCopied, false);
+  assert.equal(lastWorkspaceSnapshot.settings, null);
   assert.ok(resetSessions.length >= 1);
   assert.equal(data.result.db, -20);
   assert.equal(data.result.toolCalls.length, 2);

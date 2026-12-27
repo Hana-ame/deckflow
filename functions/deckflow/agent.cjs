@@ -1,7 +1,8 @@
 /**
  * pi-runner function contract: module.exports = { main, testCases }.
- * `main` runs exactly one round through the local pi-runner. The pi agent gets
- * DeckFlow MCP tools from the shared DB and decides its own recall_facts dB.
+ * `main` runs exactly one round through the local pi-runner. The workspace gets
+ * the DeckFlow skill (skills/deckflow/SKILL.md) and its deferred MCP declaration;
+ * the agent decides whether it needs the skill/MCP tools and its own recall dB.
  * The dB of the final recall call that produced the conclusion is authoritative.
  */
 const crypto = require('node:crypto');
@@ -82,6 +83,9 @@ async function requestJson(url, options = {}, timeoutMs = 30000) {
   }
 }
 
+const SKILL_NAME = 'deckflow';
+const SKILL_SOURCE_DIR = path.resolve(__dirname, '../../skills', SKILL_NAME);
+
 function prepareWorkspace({ nodeId, baseUrl, isolated }) {
   const root = isolated
     ? path.join(os.tmpdir(), 'deckflow-agent-test')
@@ -89,41 +93,20 @@ function prepareWorkspace({ nodeId, baseUrl, isolated }) {
       path.join(process.cwd(), 'data', 'agent-workspaces');
   const workspaceDir = path.join(root, nodeId);
   const piDir = path.join(workspaceDir, '.pi');
-  fs.mkdirSync(piDir, { recursive: true });
+  const skillDir = path.join(piDir, 'skills', SKILL_NAME);
   const mcpUrl = `${String(baseUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '')}/mcp`;
-  fs.writeFileSync(
-    path.join(piDir, 'mcp.json'),
-    `${JSON.stringify(
-      {
-        mcpServers: {
-          deckflow: {
-            url: mcpUrl,
-            exposure: 'direct',
-            description:
-              'DeckFlow shared canvas MCP tools: recall_facts(agentId, db), set_db(key, db) and set_position(nodeId, x, y).',
-          },
-        },
-      },
-      null,
-      2
-    )}\n`,
-    'utf8'
-  );
-  fs.writeFileSync(
-    path.join(piDir, 'settings.json'),
-    `${JSON.stringify(
-      {
-        defaultTools: [
-          'mcp__deckflow__recall_facts',
-          'mcp__deckflow__set_db',
-          'mcp__deckflow__set_position',
-        ],
-      },
-      null,
-      2
-    )}\n`,
-    'utf8'
-  );
+  fs.mkdirSync(path.dirname(skillDir), { recursive: true });
+  fs.cpSync(SKILL_SOURCE_DIR, skillDir, {
+    recursive: true,
+    filter: (src) => path.basename(src) !== 'mcp.json',
+  });
+
+  // MCP lives with the skill, not in the agent prompt or defaultTools. It is
+  // mounted with exposure=deferred so tools are only loaded when the skill is used.
+  const mcpTemplate = fs.readFileSync(path.join(SKILL_SOURCE_DIR, 'mcp.json'), 'utf8');
+  const mcpConfig = mcpTemplate.replaceAll('${DECKFLOW_MCP_URL}', mcpUrl);
+  JSON.parse(mcpConfig);
+  fs.writeFileSync(path.join(piDir, 'mcp.json'), mcpConfig, 'utf8');
   return workspaceDir;
 }
 
@@ -138,8 +121,8 @@ async function runThroughPiRunner({ modelSpec, message, baseUrl, isolated }) {
   try {
     const body = {
       backend: 'pi',
-      // Unrestricted here so MCP tools stay available; the workspace's
-      // .pi/settings.json restricts defaultTools to the three DeckFlow MCP tools.
+      // Default base tools stay available; DeckFlow MCP comes from the skill's
+      // deferred mcp.json and is loaded only when the skill is needed.
       toolProfile: 'full',
       workdir: workspaceDir,
       model: modelSpec.model,
@@ -194,9 +177,7 @@ async function main(input, ctx) {
 
   const message = [
     `你是 DeckFlow 画布上的单轮 Agent（agentId=${agentId}）。`,
-    '可用工具：mcp__deckflow__recall_facts { agentId, db }（db 取 0 ~ -200 的 10 的倍数）、mcp__deckflow__set_db { key, db }、mcp__deckflow__set_position { nodeId, x, y }。',
-    '需要事实时调用 recall_facts；dB 由你自己决定，可以多次调整后再次召回；以最终得出结论所用的 dB 为准。',
-    '不要调用其他工具。只输出最终答案。',
+    '按可用 skill 的说明决定是否需要使用工具。只输出最终答案。',
     '',
     '用户 Prompt：',
     prompt,
