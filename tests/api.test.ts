@@ -691,6 +691,12 @@ test('query log apply-db recycles referenced agent cards and normalizes agent in
     0
   );
   assert.ok(Math.abs(weightSum - 1) <= 1e-5);
+  const logsAfter = (await (
+    await fetch(`${baseUrl}/api/query-logs?agentId=agent-seed&limit=100`)
+  ).json()) as any;
+  const recycledLog = logsAfter.logs.find((item: any) => item.id === logId);
+  assert.equal(recycledLog?.recycled, true);
+  assert.ok(recycledLog?.recycledAt);
 });
 
 test('canvas /api/sync and MCP recall share one SQLite DB', async () => {

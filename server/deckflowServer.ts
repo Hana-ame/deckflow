@@ -162,6 +162,9 @@ interface QueryLogRecord {
   textTotalDb: number | null;
   textWeightWithinTarget: boolean;
   error: string | null;
+  /** True once an apply_db audit record recycles this query log. */
+  recycled?: boolean;
+  recycledAt?: string | null;
 }
 
 const TEXT_WEIGHT_TARGET = 1;
@@ -213,18 +216,34 @@ function readQueryLogs(
   if (!fs.existsSync(logPath)) return [];
   const lines = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
   const logs: QueryLogRecord[] = [];
+  const auditByTarget = new Map<string, string>();
   for (const line of lines) {
     try {
-      const record = JSON.parse(line) as QueryLogRecord & { kind?: string };
-      if (record.kind === 'apply_db') continue;
+      const record = JSON.parse(line) as QueryLogRecord & {
+        kind?: string;
+        targetQueryId?: string;
+        at?: string;
+      };
+      if (record.kind === 'apply_db') {
+        if (typeof record.targetQueryId === 'string' && record.targetQueryId) {
+          auditByTarget.set(record.targetQueryId, record.at ?? '');
+        }
+        continue;
+      }
       if (!record.id) continue;
       if (options.agentId && record.agentId !== options.agentId) continue;
+      record.recycled = auditByTarget.has(record.id);
+      record.recycledAt = auditByTarget.get(record.id) ?? null;
       logs.push(record);
     } catch {
       // Ignore a partially-written trailing line.
     }
   }
-  return logs.slice(-options.limit);
+  return logs.slice(-options.limit).map((record) => ({
+    ...record,
+    recycled: auditByTarget.has(record.id),
+    recycledAt: auditByTarget.get(record.id) ?? null,
+  }));
 }
 
 function findQueryLog(logPath: string, id: string): QueryLogRecord | null {
