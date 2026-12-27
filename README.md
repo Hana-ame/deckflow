@@ -65,5 +65,5 @@ npm run verify    # lint + test + build
 
 ## 部署
 
-- 只支持本机部署：`npm run dev`，或 `npm run build && npm start`。SQLite、MCP 与 Agent 执行都依赖本机 Node 服务，并且 Agent 执行需要本机 pi-runner 在 `DECKFLOW_PI_RUNNER_URL`（默认 `http://127.0.0.1:4000`）运行。
+- 只支持本机部署：`npm run dev`，或 `npm start` 服务 GitHub Actions 构建的 `dist` artifact。所有前端构建只在 CI 执行（本机不跑 `npm run build`）：push 后等 CI 成功，运行 `gh run download <run-id> -n dist -D /tmp/dist-download && rm -rf dist && cp -a /tmp/dist-download dist`（或 `gh run download --name dist`），再 `npm start`。Agent 执行需要本机 pi-runner 在 `DECKFLOW_PI_RUNNER_URL`（默认 `http://127.0.0.1:4000`）运行。
 - GitHub Pages 是纯静态托管，无法运行 SQLite、响应 MCP/HTTP 请求或调用 pi-runner，因此不提供 Pages 部署。

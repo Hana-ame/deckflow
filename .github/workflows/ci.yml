@@ -48,6 +48,14 @@ jobs:
           test -n "$(ls dist/assets/*.css 2>/dev/null)"
           echo "✓ dist/index.html + JS/CSS artifacts present"
 
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Production server smoke (dist + /mcp + /fn via pi-runner)
         env:
           DECKFLOW_PI_RUNNER_URL: http://127.0.0.1:4100
